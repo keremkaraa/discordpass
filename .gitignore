@@ -1,0 +1,14 @@
+# PyInstaller ciktilari
+build/
+dist/
+*.spec
+
+# Kullaniciya ozel, calisirken uretilen dosyalar
+config.json
+discord.pac
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/

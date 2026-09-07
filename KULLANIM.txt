@@ -1,0 +1,81 @@
+===============================================================
+  discordpass - Discord icin yerel DPI atlatma
+===============================================================
+
+NE ISE YARAR
+------------
+Turkiye'de Discord iki katmanda engelleniyor:
+  1. ISP, discord.com sorularina blok sayfasinin IP'sini donuyor (DNS)
+  2. TLS baglantisindaki "discord.com" yazisini goren cihaz baglantiyi
+     kesiyor (SNI tabanli DPI)
+
+Bu program ikisini de asiyor: alan adlarini sifreli DNS (DoH) ile
+cozuyor, ardindan TLS paketini ortadan ikiye bolerek gonderiyor -
+sunucu birlestiriyor, aradaki denetim cihazi birlestiremiyor.
+
+Yonetici hakki yalnizca SISTEM modunda, sadece hosts dosyasi icin
+gerekiyor. Cekirdek surucusu kurmaz, sistem ayarlarini degistirmez,
+Discord disindaki hicbir baglantiya dokunmaz.
+
+
+KURULUM
+-------
+Kurulum yok. discordpass.exe dosyasini istedigin yere koy ve cift tikla.
+Python veya baska bir sey kurmana gerek yok.
+
+
+ILK ACILIS
+----------
+1) Windows "Bilgisayarinizi korudu" uyarisi verirse:
+   "Ek bilgi" -> "Yine de calistir"
+   (Uyarinin sebebi programin imzali olmamasi. Kaynak kodu acik,
+    isteyene verilir.)
+
+2) Programi ac ve once TESHIS dugmesine bas.
+   BU ADIM ONEMLI: her operatorun engelleme yontemi biraz farkli.
+   Teshis senin baglantinda hangi yontemin ise yaradigini olcup
+   kaydeder. Bir kez yapman yeterli.
+
+3) Mod sec ve BAGLAN'a bas.
+
+
+IKI MOD
+-------
+TARAYICI  (yonetici gerekmez)
+  Chrome'u ayri bir profille acar ve Discord'un web surumune girer.
+  Gunluk tarayicin ve acik oturumlarin etkilenmez.
+  En hizli ve en zararsiz yol. Sesli sohbet de calisir.
+
+SISTEM  (yonetici ister)
+  Masaustu Discord uygulamasi icin. hosts dosyasina birkac satir
+  yazip 443/80 portlarinda saydam bir dinleyici acar.
+  Bu mod gerekli, cunku Discord ilk acilista modullerini indirirken
+  Chromium'un proxy ayarini kullanmayan bir kod yolundan geciyor;
+  normal proxy ona yetmiyor.
+
+Masaustu uygulamasi kurulu degilse TARAYICI modunu kullan.
+
+
+ONEMLI
+------
+* Program acikken pencereyi KAPATMA. Kapatirsan baglanti kesilir.
+* SISTEM modunda cikista hosts kayitlari otomatik temizlenir.
+  Bilgisayar aniden kapanir da kayitlar kalirsa Discord'a hic
+  erisemezsin; o zaman programi yonetici olarak acip
+  HOSTS TEMIZLE dugmesine bas.
+* Antivirus programlari bu tur tek dosya Python uygulamalarina
+  bazen yanlis alarm verir. Dosya bir Python betiginin paketlenmis
+  halidir, kaynagi acik.
+
+
+CALISMAZSA
+----------
+* Once TESHIS'e bas. Cikti "calisan strateji bulunamadi" diyorsa
+  engelleme sende daha derin uygulaniyor demektir (IP bazli);
+  bu durumda yurt disinda kendi sunucun uzerinden tunel gerekir.
+* "port acilamadi" hatasi: baska bir discordpass penceresi aciktir,
+  ya da 443/80 portunu baska bir program kullaniyordur.
+* Masaustu Discord guncelleme ekraninda takilirsa SISTEM modunda ac.
+
+
+===============================================================
