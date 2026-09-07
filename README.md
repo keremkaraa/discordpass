@@ -10,6 +10,15 @@ internetin geri kalanı normal akışında devam eder.
 
 ---
 
+## İndirme
+
+**[→ Son sürümü indir](https://github.com/keremkaraa/discordpass/releases/latest)**
+
+| Dosya | Ne için |
+|---|---|
+| `discordpass.exe` | Programın kendisi |
+| `discordpass.zip` | exe + kullanım notları — başkasına göndermek için |
+
 ## Kurulum
 
 Kurulum yok. `discordpass.exe` dosyasını indir, istediğin klasöre koy, çift tıkla.
