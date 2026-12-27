@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from discordpass import relay, session          # noqa: E402
 from discordpass.config import Config           # noqa: E402
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 START = time.monotonic()
 LOGS = os.path.join(os.environ["APPDATA"], "discord", "logs")
 
