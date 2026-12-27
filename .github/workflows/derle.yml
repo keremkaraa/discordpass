@@ -1,10 +1,20 @@
 # Testleri gercek Windows'ta calistirir ve discordpass.exe'yi derler.
-# Cikti: calismanin sayfasindaki "discordpass" dosyasi (exe + KULLANIM.txt).
+#
+#   gonderim (push)  : exe yalnizca calismanin sayfasina eklenir
+#   yayin acilinca   : exe ve zip o yayina eklenir
+#   elle (Run workflow): exe ve zip son yayina ya da yazilan etikete eklenir
 name: derle
 
 on:
   push:
+    branches: ["**"]
+  release:
+    types: [published]
   workflow_dispatch:
+    inputs:
+      etiket:
+        description: "Yayın etiketi, örneğin v1.2.0 (boş: son yayın)"
+        required: false
 
 permissions:
   contents: read
@@ -13,11 +23,39 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 15
+    outputs:
+      etiket: ${{ steps.yayin.outputs.etiket }}
     steps:
+      - name: Yayini bul
+        id: yayin
+        if: github.event_name != 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ETIKET: ${{ github.event.release.tag_name || inputs.etiket }}
+        run: |
+          etiket=$(gh release view ${ETIKET:+"$ETIKET"} --json tagName --jq .tagName)
+          echo "etiket=$etiket" >> "$GITHUB_OUTPUT"
+      # Yayin icin derlenen kod, yayinin etiketledigi kodun aynisi olmali.
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.yayin.outputs.etiket && format('refs/tags/{0}', steps.yayin.outputs.etiket) || github.ref }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+      # Uyusmazsa program kurdugu surumu eski sanip ayni guncellemeyi hep onerir.
+      - name: Etiket ile __version__ ayni mi
+        if: steps.yayin.outputs.etiket
+        shell: bash
+        env:
+          ETIKET: ${{ steps.yayin.outputs.etiket }}
+        run: |
+          surum=$(python -c "import discordpass; print(discordpass.__version__)" | tr -d '\r')
+          if [ "${ETIKET#v}" != "$surum" ]; then
+            echo "::error::Yayin etiketi $ETIKET, programdaki surum ise $surum"
+            exit 1
+          fi
       - name: Testler
         run: python -m unittest -v
       - name: Derleme
@@ -31,3 +69,24 @@ jobs:
           name: discordpass
           path: dist/
           if-no-files-found: error
+
+  yayin:
+    needs: windows
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write        # yalnizca bu adim yayina dosya ekleyebilir
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: discordpass
+      - name: Dosyalari yayina ekle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ETIKET: ${{ needs.windows.outputs.etiket }}
+        run: |
+          zip -9 discordpass.zip discordpass.exe KULLANIM.txt
+          sha256sum discordpass.*
+          gh release upload "$ETIKET" discordpass.exe discordpass.zip --clobber

@@ -323,9 +323,14 @@ bu GitHub hesabının güvenliği kadardır.
 
 Programların görebileceği bir güncelleme yayınlamak için:
 
-1. `discordpass/__init__.py` içindeki `__version__` değerini artır, exe'yi derle.
+1. `discordpass/__init__.py` içindeki `__version__` değerini artır, `main`'e gönder.
 2. GitHub'da aynı numarayla etiketlenmiş (örneğin `v1.3.0`) bir yayın oluştur.
-3. Yayına exe'yi **`discordpass.exe`** adıyla ekle.
+
+Exe'yi elle eklemek gerekmez. `.github/workflows/derle.yml` yayın açılınca testleri
+Windows'ta çalıştırır, exe'yi derler ve birkaç dakika içinde `discordpass.exe` ile
+`discordpass.zip` dosyalarını yayına ekler. Etiket ile `__version__` uyuşmazsa
+durur. Dosyaları var olan bir yayına yeniden eklemek için: **Actions → derle → Run
+workflow**.
 
 Taslak ve ön sürüm (pre-release) olarak işaretlenen yayınlar kullanıcılara
 gösterilmez. Depo herkese açık olmalıdır.
