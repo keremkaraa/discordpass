@@ -159,12 +159,18 @@ class DohResolver:
                 if addrs:
                     with self._lock:
                         self._cache[key] = (addrs, now + ttl)
+                        # Calisani basa al: yanit vermeyen bir sunucu her yeni
+                        # ad icin yeniden zaman asimina ugratmasin.
+                        self._servers = sorted(self._servers,
+                                               key=lambda s: s != server)
                     self._log("DoH %s -> %s (%s)" % (name, ", ".join(addrs), server))
                     return list(addrs)
                 last_err = DohError("bos cevap")
             except Exception as exc:  # aglar guvenilmez; sirayla yedeklere gec
                 last_err = exc
                 self._log("DoH %s basarisiz (%s): %s" % (server, name, exc))
+        if hit:
+            return list(hit[0])     # suresi gecmis adres, hic adres olmamasindan iyi
         raise DohError("hicbir DoH sunucusu %s icin cevap veremedi: %s" % (name, last_err))
 
     def resolve_shuffled(self, name: str) -> list:

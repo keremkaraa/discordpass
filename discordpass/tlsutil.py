@@ -11,6 +11,7 @@ kurdugumuz icin baytlari nasil yazacagimiza kendimiz karar veriyoruz.
 
 from __future__ import annotations
 
+REC_ALERT = 0x15
 REC_HANDSHAKE = 0x16
 HS_CLIENT_HELLO = 0x01
 EXT_SERVER_NAME = 0x0000

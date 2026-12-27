@@ -1,0 +1,185 @@
+"""Bir baglanti oturumu: dinleyiciler, yonlendirme ve istemcinin acilmasi.
+
+Arayuz ve komut satiri ayni oturumu kullanir; hangi adimin hangi sirayla
+yapilacagi yalnizca burada tanimlidir.
+
+    masaustu : SOCKS5 + saydam 443/80 + hosts bekcisi + Discord uygulamasi
+    tarayici : SOCKS5 + ayri profille acilan tarayici
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import threading
+import time
+from collections import deque
+
+from . import launcher
+from .doh import DohResolver
+from .guard import GuardError, HostsGuard
+from .proxy import ProxyServer
+from .relay import PortBusy, Stats
+from .sniproxy import SniProxy
+
+DESKTOP = "masaustu"
+BROWSER = "tarayici"
+
+PING_HOST = "gateway.discord.gg"    # mesajlasmanin gectigi sunucu
+PING_EVERY = 2                      # saniye
+PING_KEEP = 60                      # son iki dakika
+
+
+def ping(address, port=443, timeout=2.0):
+    """TCP el sikismasinin suresi (ms). Yanit yoksa None."""
+    started = time.perf_counter()
+    try:
+        socket.create_connection((address, port), timeout).close()
+    except OSError:
+        return None
+    return (time.perf_counter() - started) * 1000
+
+
+class SessionError(Exception):
+    """Oturum kurulamadi. Mesaj dogrudan kullaniciya gosterilir."""
+
+
+class Session:
+    def __init__(self, cfg, mode, log=print, engine_log=None,
+                 on_update=None, flavor=None, browser=None, url=None):
+        self.cfg = cfg
+        self.mode = mode
+        self.log = log
+        self.engine_log = engine_log or log     # tek tek baglanti satirlari
+        self.on_update = on_update or (lambda version: None)
+        self.flavor = flavor
+        self.browser = browser
+        self.url = url or "https://discord.com/app"
+        self.stats = Stats()
+        self.port = None
+        self.pings = deque(maxlen=PING_KEEP)    # ms; None = yanit gelmedi
+        self._listeners = []
+        self._guard = None
+        self._stopped = threading.Event()
+        self._client = None         # (surec, exe yolu)
+
+    def start(self):
+        try:
+            self._start()
+        except (PortBusy, GuardError) as exc:
+            self.stop()
+            raise SessionError(str(exc)) from exc
+        except BaseException:
+            self.stop()
+            raise
+
+    def _start(self):
+        # Yonetici onayi istemeden once elde olmayani soyle.
+        if self.mode == DESKTOP and not launcher.find_discord():
+            raise SessionError("Bu bilgisayarda Discord uygulaması bulunamadı. "
+                               "Kurduktan sonra yeniden dene ya da tarayıcı "
+                               "modunu kullan.")
+        if self.mode == BROWSER and not launcher.find_browsers():
+            raise SessionError("Chrome, Edge ya da Brave bulunamadı. "
+                               "Birini kurup yeniden dene.")
+
+        resolver = DohResolver(
+            self.cfg.doh_servers,
+            log=self.engine_log if self.cfg.verbose else (lambda *a: None))
+
+        proxy = ProxyServer(self.cfg, log=self.engine_log, resolver=resolver,
+                            stats=self.stats)
+        proxy.bind(tries=10)
+        self._listeners.append(proxy)
+        self.port = proxy.address[1]
+
+        if self.mode == DESKTOP:
+            self._redirect_system(resolver)
+        for listener in self._listeners:
+            listener.start()
+        if self.mode == DESKTOP:
+            self._pin_hosts()
+
+        if not self.open_client():
+            raise SessionError("Discord açılamadı. Ayrıntılar kayıtlarda.")
+        threading.Thread(target=self._measure, args=(resolver,), daemon=True).start()
+        if self.mode == DESKTOP:
+            threading.Thread(target=self._watch_update, daemon=True).start()
+
+    def _redirect_system(self, resolver):
+        kw = dict(stats=self.stats, log=self.engine_log)
+        try:
+            tls = SniProxy.bind_any(self.cfg, resolver, port=443, **kw)
+        except PortBusy as exc:
+            raise SessionError("443 numaralı port kullanımda. IIS, VMware ya da "
+                               "başka bir engel aşma aracı açıksa kapatıp "
+                               "yeniden dene.") from exc
+        self._listeners.append(tls)
+        try:
+            plain = SniProxy(self.cfg, resolver, port=80, host=tls.host, **kw)
+            plain.bind()
+            self._listeners.append(plain)
+        except PortBusy:
+            pass    # Discord duz HTTP kullanmiyor; 80 yalnizca yonlendirme icin
+
+    def _pin_hosts(self):
+        address = self._listeners[1].host
+        self.log("Yönetici onayı bekleniyor")
+        self._guard = HostsGuard()
+        self._guard.start(address)
+        try:
+            seen = socket.gethostbyname("updates.discord.com")
+        except OSError:
+            seen = None
+        if seen != address:
+            self.log("Uyarı: Windows hosts kaydını dikkate almıyor (%s). VPN ya da "
+                     "DNS programı açıksa kapatmayı dene." % (seen or "çözülemedi"))
+        else:
+            self.log("Discord adresleri bu bilgisayara yönlendirildi")
+
+    def open_client(self):
+        """Discord'u (ya da tarayiciyi) acar; aciksa yeniden baslatir."""
+        if self.mode == DESKTOP:
+            self._client = launcher.launch(self.port, self.flavor, log=self.log)
+            return self._client is not None
+        return launcher.launch_browser(self.port, self.browser, self.url,
+                                       log=self.log)
+
+    def _measure(self, resolver):
+        """Discord sunucusuna olan gecikmeyi duzenli araliklarla olcer."""
+        while not self._stopped.is_set():
+            started = time.monotonic()
+            try:
+                value = ping(resolver.resolve(PING_HOST)[0])
+            except Exception:           # DoH yanit vermedi: o da bir kayip
+                value = None
+            self.pings.append(value)
+            self._stopped.wait(max(0.2, PING_EVERY - (time.monotonic() - started)))
+
+    def _watch_update(self):
+        """Discord guncellenip kendini yeniden baslatirsa haber verir.
+
+        Yeni surum acilirken bizim --proxy-server bayragimiz tasinmaz. hosts
+        kayitlari uygulamayi calisir tutar, ama sesli sohbetin degisken adli
+        sunuculari kapsam disi kalir; bir kez daha bizden acilmasi gerekir.
+        """
+        while not self._stopped.wait(3):
+            client = self._client
+            if client is None or client[0].poll() is None:
+                continue
+            name = os.path.splitext(os.path.basename(client[1]))[0]
+            newest = dict(launcher.find_discord()).get(name)
+            if newest and newest != client[1] and launcher.is_running(name):
+                self._client = None
+                self.on_update(launcher.version_of(newest))
+
+    def stop(self):
+        self._stopped.set()
+        # Once yonlendirme kalksin: dinleyici olmadan hosts kaydi kalirsa
+        # Discord'a hic erisilemez.
+        if self._guard is not None:
+            self._guard.stop()
+            self._guard = None
+        for listener in self._listeners:
+            listener.stop()
+        self._listeners = []

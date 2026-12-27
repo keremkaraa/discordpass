@@ -1,76 +1,56 @@
 """discordpass grafik arayuzu.
 
-Terminal estetigi: koyu zemin, neon vurgular, tek genislikli yazi tipi.
-Tkinter kullanir - Python ile birlikte gelir, ek paket gerekmez.
+Tkinter kullanir - Python ile birlikte gelir, ek paket gerekmez. Cizim isleri
+widgets.py'de, baglantinin kendisi session.py'de; burada yalnizca durum ve
+akis var.
 
-Motor tarafi degismez; buradaki is yalnizca ProxyServer / SniProxy
-orneklerini bir is parcaciginda calistirip durumlarini ekrana tasimak.
+Agi bekleyen her sey bir is parcaciginda calisir ve ekrana dokunmaz: olaylari
+kuyruga birakir, _drain onlari ana is parcaciginda isler.
 """
 
 from __future__ import annotations
 
 import ctypes
-import os
 import queue
+import re
 import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import font as tkfont
 
-from . import hostsfile, launcher, probe
-from .config import STRATEGY_HELP, Config
-from .doh import DohResolver
-from .proxy import PortBusy, ProxyServer, Stats
-from .sniproxy import SniProxy
+from . import __version__, guard, hostsfile, launcher, probe
+from .config import Config
+from .session import (BROWSER, DESKTOP, PING_EVERY, PING_HOST, PING_KEEP, Session,
+                      SessionError)
+from .widgets import (ACCENT, AMBER, BG, ERROR, FAINT, GREEN, MUTED, SIDE, SURFACE,
+                      TEXT, Banner, Button, Card, Graph, NavItem, Route, ScrollText,
+                      Segmented, Targets, Theme, icon_png, mix)
 
-# ------------------------------------------------------------------- palet
+IDLE, BUSY, ON = "kapali", "mesgul", "acik"
 
-BG = "#070a0f"          # ana zemin
-PANEL = "#0d1219"       # panel zemini
-EDGE = "#1b2430"        # cerceve
-NEON = "#00ff9f"        # birincil vurgu
-CYAN = "#00d4ff"        # ikincil vurgu
-AMBER = "#ffc857"       # uyari
-RED = "#ff2d55"         # hata
-TEXT = "#c8d6e5"        # govde yazisi
-DIM = "#4a5568"         # sonuk yazi
+MODES = ((DESKTOP, "Masaüstü uygulaması"), (BROWSER, "Tarayıcı"))
+PAGES = (("home", "home", "Ana sayfa"), ("test", "pulse", "Bağlantı testi"),
+         ("log", "list", "Kayıtlar"))
 
-MONO = "Consolas"
-
-TITLE = "D I S C O R D P A S S"
-SUBTITLE = "// dpi atlatma  ·  yalnizca discord trafigi"
-
-
-def is_frozen():
-    return getattr(sys, "frozen", False)
+# Baglanti sirasinda gosterilen hedefler: (etiket, alan adi kalibi, beklerken)
+UPDATER = ("Güncelleyici", r"updates\.discord\.com|(.+\.)?dl[\w-]*\.discordapp\.net",
+           "Bekleniyor")
+APP = ("Uygulama", r"((ptb|canary)\.)?discord\.com", "Bekleniyor")
+CHAT = ("Mesajlaşma", r"gateway[\w-]*\.discord\.gg", "Bekleniyor")
+MEDIA = ("Görseller", r"(cdn|media)\.discordapp\.(com|net)", "Bekleniyor")
+VOICE = ("Sesli sohbet", r"(?!latency\.).+\.discord\.media", "Ses kanalına girince")
+TARGETS = {DESKTOP: (UPDATER, APP, CHAT, VOICE), BROWSER: (APP, CHAT, MEDIA, VOICE)}
 
 
-def relaunch_as_admin(args=()):
-    """Kendini yonetici haklariyla yeniden baslatir (UAC istemi cikar)."""
-    try:
-        if is_frozen():
-            exe, params = sys.executable, " ".join(args)
-        else:
-            exe = sys.executable
-            params = "-m discordpass.gui " + " ".join(args)
-        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, None, 1)
-        return rc > 32
-    except Exception:
-        return False
-
-
-class Led(tk.Canvas):
-    """Kucuk durum lambasi."""
-
-    def __init__(self, master, size=12, **kw):
-        super().__init__(master, width=size, height=size, bg=PANEL,
-                         highlightthickness=0, **kw)
-        self._dot = self.create_oval(2, 2, size - 2, size - 2,
-                                     fill=DIM, outline="")
-
-    def set(self, color):
-        self.itemconfig(self._dot, fill=color)
+def _ping_stats(pings):
+    """Gecikme (ortanca), dalgalanma (ardisik farklarin ortalamasi), kayip."""
+    known = sorted(v for v in pings if v is not None)
+    if not known:
+        return ("–", "–", "%100" if pings else "–")
+    steps = [abs(b - a) for a, b in zip(pings, pings[1:]) if None not in (a, b)]
+    return ("%d ms" % round(known[len(known) // 2]),
+            "%d ms" % round(sum(steps) / len(steps)) if steps else "–",
+            "%%%d" % round(100 * (len(pings) - len(known)) / len(pings)))
 
 
 class App:
@@ -78,398 +58,546 @@ class App:
         self.root = root
         self.cfg = Config.load()
         self.q = queue.Queue()
-        self.stats = Stats()
-        self.servers = []          # SniProxy listesi (sistem modu)
-        self.socks = None          # ProxyServer (tarayici modu)
-        self.running = False
-        self.mode = tk.StringVar(value="tarayici")
-        self.busy = False
+        self.session = None
+        self.state = IDLE
+        self.closing = False
+        self.error = ""                 # son basarisizligin nedeni
+        self.busy_title = ""
+        self.busy_detail = ""
+        self.notice = None              # (metin, dugme yazisi, eylem)
+        self._mentioned = set()
+        self._tested = False
+        self.mode = self.cfg.mode
+        if self.mode not in (DESKTOP, BROWSER):
+            self.mode = DESKTOP if launcher.find_discord() else BROWSER
 
-        root.title("discordpass")
-        root.configure(bg=BG)
-        root.geometry("760x620")
-        root.minsize(680, 560)
-        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        found = launcher.find_discord()
+        self.version = launcher.version_of(found[0][1]) if found else ""
 
         self._build()
-        self._refresh_hosts_badge()
-        self.root.after(120, self._drain)
-        self.log("hazir. mod sec ve BAGLAN'a bas.", CYAN)
-        if not hostsfile.is_admin():
-            self.log("yonetici degil - SISTEM modu icin yetki istenecek", DIM)
+        if hostsfile.status()[0]:
+            self.notice = ("Önceki oturumdan kalan yönlendirme duruyor. Program "
+                           "kapalıyken Discord'un açılmasını engeller.",
+                           "Temizle", self.clean_hosts)
+        self.log("Hazır")
+        self.show("home")
+        self._render()
+        self._drain()
+        self._pulse(0)
 
-    # ------------------------------------------------------------- arayuz
+    # ------------------------------------------------------------- yerlesim
 
     def _build(self):
-        big = tkfont.Font(family=MONO, size=9)
-        head = tkfont.Font(family=MONO, size=8)
+        root, t = self.root, Theme(self.root)
+        self.theme, px = t, t.px
+        root.title("discordpass")
+        root.configure(bg=BG)
+        width = min(px(940), int(root.winfo_screenwidth() * 0.95))
+        height = min(px(648), int(root.winfo_screenheight() * 0.88))
+        root.geometry("%dx%d" % (width, height))
+        root.minsize(min(px(860), width), min(px(610), height))
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._icons = [tk.PhotoImage(data=icon_png("split", n, "#ffffff", ACCENT,
+                                                   radius=n * 0.26))
+                       for n in (64, 32, 16)]
+        root.iconphoto(True, *self._icons)
 
-        # ---- ust bant: banner + durum lambasi
-        top = tk.Frame(self.root, bg=BG)
-        top.pack(fill="x", padx=16, pady=(12, 6))
+        self._build_side()
+        self.pages = {}
+        for key, build in (("home", self._build_home), ("test", self._build_test),
+                           ("log", self._build_log)):
+            page = self.pages[key] = tk.Frame(root, bg=BG)
+            build(tk.Frame(page, bg=BG))
+            page.winfo_children()[0].pack(fill="both", expand=True,
+                                          padx=px(20), pady=px(20))
 
-        brand = tk.Frame(top, bg=BG)
-        brand.pack(side="left")
-        tk.Label(brand, text=TITLE, font=(MONO, 17, "bold"),
-                 fg=NEON, bg=BG).pack(anchor="w")
-        tk.Label(brand, text=SUBTITLE, font=(MONO, 8),
-                 fg=DIM, bg=BG).pack(anchor="w", pady=(2, 0))
+    def _build_side(self):
+        t, px = self.theme, self.theme.px
+        side = tk.Frame(self.root, bg=SIDE, width=px(200))
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
 
-        status = tk.Frame(top, bg=BG)
-        status.pack(side="right", anchor="n", pady=6)
-        row = tk.Frame(status, bg=PANEL, padx=10, pady=6)
-        row.pack()
-        self.led = Led(row)
-        self.led.pack(side="left", padx=(0, 8))
-        self.state_lbl = tk.Label(row, text="KAPALI", font=(MONO, 10, "bold"),
-                                  fg=DIM, bg=PANEL)
-        self.state_lbl.pack(side="left")
+        head = tk.Frame(side, bg=SIDE)
+        head.pack(fill="x", padx=px(20), pady=(px(22), px(24)))
+        tk.Label(head, image=t.icon("split", 28, "#ffffff", ACCENT, SIDE, 8),
+                 bg=SIDE, bd=0).pack(side="left")
+        tk.Label(head, text="discordpass", font=t.strong, fg=TEXT,
+                 bg=SIDE).pack(side="left", padx=(px(8), 0))
 
-        self._rule()
+        self.nav = {}
+        for key, icon, text in PAGES:
+            item = NavItem(side, t, icon, text, lambda k=key: self.show(k))
+            item.pack(fill="x", padx=px(12), pady=(0, px(4)))
+            self.nav[key] = item
 
-        # ---- mod secimi
-        modf = tk.Frame(self.root, bg=BG)
-        modf.pack(fill="x", padx=16, pady=(8, 4))
-        tk.Label(modf, text="MOD", font=(MONO, 9, "bold"), fg=DIM,
-                 bg=BG).pack(side="left", padx=(0, 14))
+        foot = tk.Frame(side, bg=SIDE)
+        foot.pack(side="bottom", fill="x", padx=px(22), pady=(0, px(20)))
+        self.side_dot = tk.Label(foot, bg=SIDE, bd=0)
+        self.side_dot.pack(side="left")
+        self.side_state = tk.Label(foot, font=t.small, fg=TEXT, bg=SIDE)
+        self.side_state.pack(side="left", padx=(px(6), 0))
+        tk.Label(foot, text=__version__, font=t.small, fg=MUTED,
+                 bg=SIDE).pack(side="right")
 
-        for value, label, hint in (
-            ("tarayici", "TARAYICI", "Chrome ayri profille acilir"),
-            ("sistem", "SISTEM", "masaustu uygulamasi - yonetici"),
-        ):
-            rb = tk.Radiobutton(
-                modf, text=label, value=value, variable=self.mode,
-                font=(MONO, 9, "bold"), fg=TEXT, bg=BG, selectcolor=PANEL,
-                activebackground=BG, activeforeground=NEON,
-                highlightthickness=0, bd=0, command=self._on_mode)
-            rb.pack(side="left", padx=(0, 6))
-            tk.Label(modf, text=hint, font=(MONO, 8), fg=DIM,
-                     bg=BG).pack(side="left", padx=(0, 18))
+    def _build_home(self, page):
+        t, px = self.theme, self.theme.px
 
-        # ---- eylem dugmeleri
-        btns = tk.Frame(self.root, bg=BG)
-        btns.pack(fill="x", padx=16, pady=(10, 6))
-
-        self.main_btn = self._button(btns, "BAGLAN", self.toggle, NEON, wide=True)
+        # ---- uygulama, durum, ana eylem
+        self.banner = Banner(page, t)
+        self.banner.pack(fill="x")
+        actions = tk.Frame(self.banner, bg=SURFACE)
+        actions.place(x=px(22), rely=1, y=-px(20), anchor="sw")
+        self.main_btn = Button(actions, t, "Bağlan", self.toggle, kind="primary",
+                               height=42, pad=30)
         self.main_btn.pack(side="left")
-        self._button(btns, "TESHIS", self.run_probe, CYAN).pack(side="left", padx=(10, 0))
-        self.hosts_btn = self._button(btns, "HOSTS TEMIZLE", self.clean_hosts, AMBER)
-        self.hosts_btn.pack(side="left", padx=(10, 0))
+        self.mode_pick = Segmented(actions, t, MODES, self.set_mode)
+        self.restart_btn = Button(actions, t, "Discord'u yeniden başlat",
+                                  self.restart_client, height=42)
 
-        self._rule()
+        # ---- uyari seridi (yalnizca gerektiginde)
+        self.notice_slot = tk.Frame(page, bg=BG)
+        self.notice_slot.pack(fill="x")
+        self.notice_card = Card(self.notice_slot, t, fill=mix(BG, AMBER, 0.13), pady=10)
+        inner = self.notice_card.inner
+        self.notice_btn = Button(inner, t, "Temizle", lambda: self.notice[2](),
+                                 height=30, pad=14)
+        self.notice_btn.pack(side="right", padx=(px(12), 0))
+        self.notice_lbl = tk.Label(inner, font=t.small, fg=TEXT, bg=inner["bg"],
+                                   justify="left", anchor="w", bd=0, padx=0)
+        self.notice_lbl.pack(side="left", fill="x", expand=True)
+        self.notice_lbl.bind("<Configure>",
+                             lambda e: self.notice_lbl.config(wraplength=e.width))
 
-        # ---- durum tablosu
-        info = tk.Frame(self.root, bg=PANEL, padx=14, pady=10)
-        info.pack(fill="x", padx=16, pady=(8, 6))
-        self.vals = {}
-        for i, (key, label) in enumerate((
-            ("dns", "DNS"), ("strateji", "STRATEJI"),
-            ("baglanti", "BAGLANTI"), ("hosts", "HOSTS"),
-        )):
-            tk.Label(info, text=label, font=(MONO, 8, "bold"), fg=DIM,
-                     bg=PANEL).grid(row=i, column=0, sticky="w", pady=1)
-            v = tk.Label(info, text="-", font=(MONO, 9), fg=TEXT, bg=PANEL,
-                         anchor="w")
-            v.grid(row=i, column=1, sticky="w", padx=(18, 0), pady=1)
-            self.vals[key] = v
-        info.grid_columnconfigure(1, weight=1)
+        # ---- guzergah
+        card = Card(page, t)
+        card.pack(fill="x", pady=(px(12), 0))
+        self.route = Route(card.inner, t)
+        self.route.pack(fill="x")
 
-        self.vals["dns"].config(text="%d DoH sunucusu hazir" % len(self.cfg.doh_servers))
-        self.vals["strateji"].config(text=self.cfg.strategy)
-        self.vals["baglanti"].config(text="0")
+        # ---- gecikme ve hedefler
+        row = tk.Frame(page, bg=BG)
+        row.pack(fill="both", expand=True, pady=(px(12), 0))
+        card = Card(row, t)
+        card.pack(side="right", fill="y", padx=(px(12), 0))
+        self.targets = Targets(card.inner, t)
+        self.targets.pack(fill="both", expand=True)
+        card = Card(row, t)
+        card.pack(side="left", fill="both", expand=True)
+        stats = tk.Frame(card.inner, bg=SURFACE)
+        stats.pack(fill="x", pady=(0, px(8)))
+        self.stats = []
+        for name in ("Gecikme", "Dalgalanma", "Kayıp"):
+            cell = tk.Frame(stats, bg=SURFACE)
+            cell.pack(side="left", padx=(0, px(30)))
+            value = tk.Label(cell, font=t.number, fg=TEXT, bg=SURFACE, bd=0,
+                             padx=0, pady=0, anchor="w")
+            value.pack(fill="x")
+            tk.Label(cell, text=name, font=t.small, fg=MUTED, bg=SURFACE, bd=0,
+                     padx=0, pady=0, anchor="w").pack(fill="x")
+            self.stats.append(value)
+        self.graph = Graph(card.inner, t, PING_KEEP, PING_EVERY)
+        self.graph.pack(fill="both", expand=True)
 
-        # ---- kayit penceresi
-        logf = tk.Frame(self.root, bg=BG)
-        logf.pack(fill="both", expand=True, padx=16, pady=(6, 14))
-        tk.Label(logf, text="> kayitlar", font=(MONO, 8, "bold"), fg=DIM,
-                 bg=BG).pack(anchor="w", pady=(0, 4))
+    def _heading(self, page, title, text):
+        """Sayfa basligi; dondurdugu cerceveye sagdaki dugme konur."""
+        t, px = self.theme, self.theme.px
+        head = tk.Frame(page, bg=BG)
+        head.pack(fill="x", pady=(0, px(16)))
+        words = tk.Frame(head, bg=BG)
+        words.pack(side="left", fill="x", expand=True)
+        tk.Label(words, text=title, font=t.title, fg=TEXT, bg=BG, bd=0, padx=0,
+                 anchor="w").pack(fill="x")
+        # width=1: uzun metin dugmenin yerini almasin, kalan genislige sarilsin
+        label = tk.Label(words, text=text, font=t.body, fg=MUTED, bg=BG, bd=0,
+                         padx=0, anchor="w", justify="left", width=1)
+        label.pack(fill="x", pady=(px(2), 0))
+        label.bind("<Configure>", lambda e: label.config(wraplength=e.width))
+        return head
 
-        wrap = tk.Frame(logf, bg=EDGE, padx=1, pady=1)
-        wrap.pack(fill="both", expand=True)
-        self.text = tk.Text(wrap, bg=PANEL, fg=TEXT, font=(MONO, 9),
-                            bd=0, highlightthickness=0, wrap="none",
-                            padx=10, pady=8, state="disabled")
-        self.text.pack(side="left", fill="both", expand=True)
-        sb = tk.Scrollbar(wrap, command=self.text.yview, bg=PANEL,
-                          troughcolor=BG, bd=0, highlightthickness=0,
-                          activebackground=DIM)
-        sb.pack(side="right", fill="y")
-        self.text.config(yscrollcommand=sb.set)
-        for name, color in (("neon", NEON), ("cyan", CYAN), ("amber", AMBER),
-                            ("red", RED), ("dim", DIM), ("text", TEXT)):
-            self.text.tag_config(name, foreground=color)
+    def _build_test(self, page):
+        t, px = self.theme, self.theme.px
+        head = self._heading(page, "Bağlantı testi", "Sağlayıcının engeli nasıl "
+                             "uyguladığını ölçer ve çalışan yöntemi kaydeder. "
+                             "Sağlayıcın ya da ağın değişince yeniden çalıştır.")
+        self.test_btn = Button(head, t, "Testi başlat", self.run_probe,
+                               kind="primary", height=42)
+        self.test_btn.pack(side="right", padx=(px(20), 0))
+        card = Card(page, t, pady=18)
+        card.pack(fill="both", expand=True)
+        self.method = tk.Label(card.inner, font=t.small, fg=MUTED, bg=SURFACE,
+                               bd=0, padx=0, anchor="w")
+        self.method.pack(side="bottom", fill="x")
+        self.steps = tk.Frame(card.inner, bg=SURFACE)
+        self.steps.pack(fill="both", expand=True)
+        self._clear_steps("Henüz test yapılmadı.")
 
-    def _rule(self):
-        tk.Frame(self.root, bg=EDGE, height=1).pack(fill="x", padx=16, pady=2)
+    def _build_log(self, page):
+        t, px = self.theme, self.theme.px
+        head = self._heading(page, "Kayıtlar", "Bir sorun bildirirken bu kayıtları "
+                             "kopyalayıp ekleyebilirsin.")
+        self.copy_btn = Button(head, t, "Kopyala", self.copy_log, height=42)
+        self.copy_btn.pack(side="right", padx=(px(20), 0))
+        card = Card(page, t)
+        card.pack(fill="both", expand=True)
+        card.inner.pack_configure(padx=(px(18), px(8)))
+        self.logbox = ScrollText(card.inner, t)
+        self.logbox.pack(fill="both", expand=True)
 
-    def _button(self, parent, label, cmd, color, wide=False):
-        b = tk.Button(parent, text=label, command=cmd,
-                      font=(MONO, 10, "bold"), fg=color, bg=PANEL,
-                      activebackground=EDGE, activeforeground=color,
-                      bd=0, highlightthickness=1, highlightbackground=EDGE,
-                      padx=22 if wide else 14, pady=8, cursor="hand2")
-        return b
+    # ---------------------------------------------------------------- ekran
 
-    # -------------------------------------------------------------- kayit
+    def show(self, page):
+        self.page = page
+        for key, frame in self.pages.items():
+            self.nav[key].select(key == page)
+            if key == page:
+                frame.pack(side="left", fill="both", expand=True)
+            else:
+                frame.pack_forget()
 
-    def log(self, msg, color=TEXT):
-        tag = {NEON: "neon", CYAN: "cyan", AMBER: "amber",
-               RED: "red", DIM: "dim"}.get(color, "text")
-        self.q.put(("log", (str(msg), tag)))
-
-    def _engine_log(self, msg):
-        """Motorden gelen satirlari sadelestirip aktarir."""
-        s = str(msg).strip()
-        if not s:
-            return
-        if s.startswith("~"):
-            self.q.put(("log", (s[1:].strip(), "neon")))
-        elif s.startswith("x"):
-            self.q.put(("log", (s[1:].strip(), "red")))
-        elif s.startswith("."):
-            return                                  # Discord disi trafik: sessiz
+    def _render(self):
+        """Butun ekrani mevcut duruma gore gunceller."""
+        idle, on = self.state == IDLE, self.state == ON
+        failed = bool(idle and self.error)
+        if on:
+            title, detail = "Bağlı", ("Bu pencereyi açık bırak, küçültebilirsin. "
+                                      "Kapatırsan bağlantı kesilir.")
+        elif idle:
+            title = "Bağlanamadı" if failed else "Bağlı değil"
+            detail = self.error or (
+                "İlk bağlantıda ağın birkaç saniye test edilir." if not self.cfg.mode
+                else "Kurulu Discord uygulamasını açar. Yönetici onayı ister."
+                if self.mode == DESKTOP
+                else "Discord'u ayrı bir tarayıcı profilinde açar. Onay gerekmez.")
         else:
-            self.q.put(("log", (s, "dim")))
+            title, detail = self.busy_title, self.busy_detail
+        app = "Tarayıcı" if self.mode == BROWSER else (
+            "Masaüstü uygulaması" + (" " + self.version if self.version else ""))
+        self.banner.set(app=app, title=title, detail=detail, error=failed)
+        self.side_state.config(text=title)
+
+        self.main_btn.set("Bağlantıyı kes" if on else "Bağlan",
+                          "secondary" if on else "primary")
+        self.main_btn.enable(self.state != BUSY)
+        self.mode_pick.select(self.mode)
+        self.mode_pick.enable(idle)
+        gap = (self.theme.px(12), 0)
+        for widget, shown in ((self.mode_pick, not on),
+                              (self.restart_btn, on and self.mode == DESKTOP)):
+            if shown:
+                widget.pack(side="left", padx=gap)
+            else:
+                widget.pack_forget()
+
+        self.test_btn.enable(idle)
+        self.method.config(text="Kayıtlı yöntem: %s" % self.cfg.strategy
+                           if self.cfg.mode or self._tested else "")
+
+        if self.notice and self.state != BUSY:
+            self.notice_lbl.config(text=self.notice[0])
+            self.notice_btn.set(self.notice[1])
+            self.notice_card.pack(fill="x", pady=(self.theme.px(12), 0))
+        else:
+            self.notice_card.pack_forget()
+            self.notice_slot.config(height=1)       # bos cerceve kendini toplamiyor
+
+        self.route.live, self.route.moving = on, self.state == BUSY
+        self.route.server = PING_HOST if on else ""
+        self.route.draw(0)
+        self._live()
+
+    def _live(self):
+        """Hedefler ve gecikme: baglantinin o anki olculeri."""
+        session = self.session if self.state == ON else None
+        reached = session.stats.snapshot()["reached"] if session else {}
+        rows = []
+        for label, pattern, waiting in TARGETS[self.mode]:
+            ok = any(re.fullmatch(pattern, host) for host in reached)
+            rows.append((label, "Bağlandı" if ok else waiting if session
+                         else "Bağlı değil", ok))
+        self.targets.set(tuple(rows))
+        pings = list(session.pings) if session else []
+        self.graph.set(pings)
+        for label, text in zip(self.stats, _ping_stats(pings)):
+            label.config(text=text)
+
+    def _pulse(self, tick):
+        """Durum noktalari ve guzergah; mesgulken nokta parlayip soner."""
+        color = {ON: GREEN, IDLE: ERROR if self.error else FAINT}.get(self.state)
+        if color is None:
+            phase = tick % 16
+            color = mix(SURFACE, AMBER, 0.35 + 0.65 * abs(phase - 8) / 8)
+        self.banner.set(color=color)
+        self._dot = self.theme.dot(8, color, SIDE)
+        self.side_dot.config(image=self._dot)
+        if self.page == "home" and self.root.state() != "iconic":
+            if self.state != IDLE:
+                self.route.draw(tick)
+            if self.state == ON and tick % 6 == 0:
+                self._live()
+        self.root.after(80, self._pulse, tick + 1)
+
+    def _clear_steps(self, text=""):
+        for row in self.steps.winfo_children():
+            row.destroy()
+        if text:
+            tk.Label(self.steps, text=text, font=self.theme.body, fg=MUTED,
+                     bg=SURFACE, bd=0, padx=0).pack(anchor="w")
+
+    def _add_step(self, state, text):
+        t, px = self.theme, self.theme.px
+        row = tk.Frame(self.steps, bg=SURFACE)
+        row.pack(fill="x", pady=(0, px(12)))
+        color = {"ok": GREEN, "warn": AMBER, "error": ERROR}[state]
+        tk.Label(row, image=t.dot(9, color, SURFACE), bg=SURFACE, bd=0).pack(
+            side="left", anchor="n", pady=(px(5), 0), padx=(0, px(12)))
+        label = tk.Label(row, text=text, font=t.body, fg=TEXT, bg=SURFACE, bd=0,
+                         padx=0, pady=0, justify="left", anchor="w")
+        label.pack(side="left", fill="x", expand=True)
+        label.bind("<Configure>", lambda e: label.config(wraplength=e.width))
+
+    # ---------------------------------------------------------------- kayit
+
+    def log(self, message, tag="info"):
+        """Her is parcacigindan cagrilabilir."""
+        self.q.put(("log", (str(message), tag)))
+
+    def _step(self, message):
+        """Baglanma adimi: hem kayda hem buyuk durum yazisina gider."""
+        self.log(message)
+        self.q.put(("detail", message))
+
+    def _engine_log(self, line):
+        """Motorun baglanti satirlari. Ayni alan adi bir kez yazilir."""
+        m = re.match(r"\s*([~x*]) (\S+?)(?::\d+)?(?: (.*))?$", str(line))
+        if not m:
+            return
+        kind, host, rest = m.groups()
+        if (kind, host) in self._mentioned:
+            return
+        self._mentioned.add((kind, host))
+        if kind == "~":
+            self.log("%s bağlandı" % host)
+        elif kind == "*":
+            self.log("%s için yöntem değişti: %s" % (host, rest.rsplit(" ", 1)[-1]), "warn")
+        else:
+            self.log("%s bağlanamadı (%s)" % (host, rest.split(": ", 1)[-1]), "error")
+
+    def copy_log(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(
+            "discordpass %s, mod: %s, yöntem: %s\n%s"
+            % (__version__, self.mode, self.cfg.strategy, self.logbox.content()))
+        self.copy_btn.set("Kopyalandı")
+        self.root.after(1500, lambda: self.copy_btn.set("Kopyala"))
 
     def _drain(self):
-        """is parcaciklarindan gelen olaylari arayuze isler."""
-        try:
-            while True:
-                kind, payload = self.q.get_nowait()
-                if kind == "log":
-                    line, tag = payload
-                    self.text.config(state="normal")
-                    self.text.insert("end", "[%s] " % time.strftime("%H:%M:%S"), "dim")
-                    self.text.insert("end", line + "\n", tag)
-                    if float(self.text.index("end-1c").split(".")[0]) > 500:
-                        self.text.delete("1.0", "100.0")
-                    self.text.see("end")
-                    self.text.config(state="disabled")
-                elif kind == "state":
-                    self._set_state(*payload)
-                elif kind == "busy":
-                    self.busy = payload
-                    self.main_btn.config(state="disabled" if payload else "normal")
-                elif kind == "field":
-                    key, value = payload
-                    self.vals[key].config(text=value)
-                elif kind == "btn":
-                    text, color = payload
-                    self.main_btn.config(text=text, fg=color)
-                elif kind == "hosts":
-                    self._refresh_hosts_badge()
-        except queue.Empty:
-            pass
+        """Is parcaciklarindan gelen olaylari arayuze isler."""
+        changed = False
+        while True:
+            try:
+                kind, value = self.q.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "log":
+                self.logbox.add(time.strftime("%H:%M"), *value)
+            elif kind == "detail":
+                self.busy_detail, changed = value, True
+            elif kind == "steps":
+                self._clear_steps()
+            elif kind == "step":
+                self._add_step(*value)
+            elif kind == "notice":
+                self.notice, changed = value, True
+            elif kind == "state":
+                self.state, self.error = value
+                changed = True
+                if self.closing and self.state == IDLE:
+                    self.root.destroy()
+                    return
+        if changed:
+            self._render()
+        self.root.after(100, self._drain)
 
-        if self.running:
-            s = self.stats.snapshot()
-            self.vals["baglanti"].config(
-                text="%d discord  /  %d diger" % (s["tunneled"], s["plain"]))
-        self.root.after(160, self._drain)
+    # ------------------------------------------------------------- eylemler
 
-    def _set_state(self, label, color):
-        self.led.set(color)
-        self.state_lbl.config(text=label, fg=color)
+    def _work(self, title, detail, job):
+        """job'u is parcaciginda calistirir; dondurdugu durum yeni durum olur."""
+        self.state, self.error = BUSY, ""
+        self.busy_title, self.busy_detail = title, detail
+        self._render()
 
-    def _refresh_hosts_badge(self):
-        try:
-            installed, names = hostsfile.status()
-        except OSError:
-            installed, names = False, []
-        if installed:
-            self.vals["hosts"].config(text="%d kayit YAZILI" % len(names), fg=AMBER)
-            self.hosts_btn.config(state="normal")
-        else:
-            self.vals["hosts"].config(text="temiz", fg=TEXT)
-            self.hosts_btn.config(state="disabled")
+        def run():
+            try:
+                self.q.put(("state", (job(), "")))
+            except SessionError as exc:
+                self.log(exc, "error")
+                self.q.put(("state", (IDLE, str(exc).splitlines()[0])))
+            except Exception as exc:
+                self.log("%s: %s" % (type(exc).__name__, exc), "error")
+                self.q.put(("state", (IDLE, "Beklenmeyen bir hata oluştu. "
+                                            "Ayrıntısı kayıtlarda.")))
+        threading.Thread(target=run, daemon=True).start()
 
-    def _on_mode(self):
-        if self.mode.get() == "sistem" and not hostsfile.is_admin():
-            self.log("SISTEM modu yonetici ister - BAGLAN'a basinca yetki istenir",
-                     AMBER)
-
-    # ------------------------------------------------------------ eylemler
+    def set_mode(self, mode):
+        self.mode, self.error = mode, ""
+        self._render()
 
     def toggle(self):
-        if self.busy:
-            return
-        if self.running:
-            self.disconnect()
-        else:
+        if self.state == IDLE:
             self.connect()
+        elif self.state == ON:
+            self.disconnect()
 
     def connect(self):
-        if self.mode.get() == "sistem" and not hostsfile.is_admin():
-            self.log("yonetici yetkisi isteniyor...", AMBER)
-            if relaunch_as_admin(["--sistem"]):
-                self.root.after(400, self.root.destroy)
-            else:
-                self.log("yetki alinamadi - yonetici olarak yeniden ac", RED)
-            return
-        self.q.put(("busy", True))
-        threading.Thread(target=self._connect_worker, daemon=True).start()
+        self._mentioned.clear()
+        mode, first_time = self.mode, not self.cfg.mode
+        self.notice = None      # kalinti kayitlar zaten yenileriyle degisecek
 
-    def _connect_worker(self):
-        mode = self.mode.get()
-        try:
-            if mode == "sistem":
-                self._start_system()
-            else:
-                self._start_browser()
-        except PortBusy as exc:
-            self.log(str(exc).splitlines()[0], RED)
-            self.log("baska bir discordpass penceresi acik olabilir", DIM)
-            self._teardown()
-        except Exception as exc:
-            self.log("%s: %s" % (type(exc).__name__, exc), RED)
-            self._teardown()
-        finally:
-            self.q.put(("busy", False))
-
-    def _start_browser(self):
-        self.cfg.verbose = False
-        self.socks = ProxyServer(self.cfg, log=self._engine_log)
-        self.socks.bind()
-        self.socks.stats = self.stats
-        threading.Thread(target=self.socks.serve_forever, daemon=True).start()
-        self.running = True
-        self.q.put(("state", ("ACIK", NEON)))
-        self.log("SOCKS5 dinleniyor 127.0.0.1:%d" % self.cfg.listen_port, CYAN)
-        self.q.put(("btn", ("KES", RED)))
-        if launcher.launch_browser(self.cfg, log=self._engine_log):
-            self.log("tarayici acildi - discord.com/app", NEON)
-
-    def _start_system(self):
-        resolver = DohResolver(self.cfg.doh_servers, log=lambda *a: None)
-        for port in (443, 80):
-            srv = SniProxy(self.cfg, resolver, port=port,
-                           stats=self.stats, log=self._engine_log)
-            srv.bind()
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
-            self.servers.append(srv)
-        self.log("saydam dinleyici 443 + 80 acik", CYAN)
-
-        hostsfile.install(log=self._engine_log)
-        hostsfile.flush_dns(log=lambda *a: None)
-        self.running = True
-        self.q.put(("state", ("ACIK", NEON)))
-        self.q.put(("hosts", None))
-        self.q.put(("btn", ("KES", RED)))
-        # Bu modda yonlendirmeyi hosts yapar; proxy bayragi verilmez.
-        launcher.launch(self.cfg, log=self._engine_log, use_proxy_flag=False)
-        self.log("discord baslatildi", NEON)
+        def job():
+            if first_time:
+                self._step("Ağın test ediliyor, yaklaşık 10 saniye sürer")
+                self._probe()
+            self.cfg.mode = mode
+            self.cfg.save()
+            session = Session(self.cfg, mode, log=self._step,
+                              engine_log=self._engine_log, on_update=self._updated)
+            session.start()
+            self.session = session
+            self.log("Bağlantı hazır", "ok")
+            return ON
+        self._work("Bağlanıyor", "Hazırlanıyor", job)
 
     def disconnect(self):
-        self.q.put(("busy", True))
-        threading.Thread(target=self._disconnect_worker, daemon=True).start()
+        self._work("Kesiliyor", "Yönlendirme kaldırılıyor", self._stop)
 
-    def _disconnect_worker(self):
-        try:
-            self._teardown()
-            self.log("baglanti kesildi", DIM)
-        finally:
-            self.q.put(("busy", False))
+    def _stop(self):
+        session, self.session = self.session, None
+        if session is not None:
+            session.stop()
+            self.q.put(("notice", None))
+            if hostsfile.status()[0]:
+                self.log("Yönlendirme kaldırılamadı", "error")
+            else:
+                self.log("Bağlantı kesildi")
+        return IDLE
 
-    def _teardown(self):
-        for srv in self.servers:
-            try:
-                srv.stop()
-            except Exception:
-                pass
-        self.servers = []
-        if self.socks is not None:
-            try:
-                self.socks.stop()
-            except Exception:
-                pass
-            self.socks = None
-        if hostsfile.status()[0]:
-            try:
-                hostsfile.remove(log=self._engine_log)
-                hostsfile.flush_dns(log=lambda *a: None)
-            except (PermissionError, OSError) as exc:
-                self.log("hosts kaldirilamadi: %s" % exc, RED)
-        self.running = False
-        self.q.put(("state", ("KAPALI", DIM)))
-        self.q.put(("btn", ("BAGLAN", NEON)))
-        self.q.put(("hosts", None))
+    def _updated(self, version):
+        self.version = version
+        self.log("Discord %s sürümüne güncellendi" % version, "ok")
+        self.q.put(("notice", (
+            "Discord güncellendi. Sesli sohbet bağlanmazsa bir kez yeniden başlat.",
+            "Yeniden başlat", self.restart_client)))
+
+    def restart_client(self):
+        session = self.session
+        if session is None:
+            return
+        self.notice = None
+
+        def job():
+            if not session.open_client():
+                self.log("Discord yeniden başlatılamadı", "error")
+            return ON
+        self._work("Yeniden başlatılıyor", "Discord kapatılıp açılıyor", job)
+
+    def _probe(self):
+        def step(state, text):
+            self.log(text, state)
+            self.q.put(("step", (state, text)))
+        self.q.put(("steps", None))
+        winner = probe.diagnose(self.cfg, log=lambda *a: None, step=step)
+        if winner is None:
+            raise SessionError("Test başarısız oldu, Discord'a ulaşan bir yol "
+                               "bulunamadı. Ayrıntısı kayıtlarda.")
+        self.cfg.strategy = winner
+        self.cfg.save()
+        self._tested = True
 
     def run_probe(self):
-        if self.busy:
-            return
-        self.q.put(("busy", True))
-        threading.Thread(target=self._probe_worker, daemon=True).start()
-
-    def _probe_worker(self):
-        try:
-            self.log("teshis basliyor...", CYAN)
-            winner = probe.diagnose(self.cfg, log=self._probe_log)
-            if winner:
-                self.cfg.strategy = winner
-                self.cfg.save()
-                self.q.put(("field", ("strateji", winner)))
-                self.q.put(("field", ("dns", "%d DoH sunucusu hazir"
-                                      % len(self.cfg.doh_servers))))
-                self.log("secilen strateji: %s" % winner, NEON)
-                self.log(STRATEGY_HELP.get(winner, ""), DIM)
-            else:
-                self.log("calisan strateji bulunamadi", RED)
-        except Exception as exc:
-            self.log("teshis hatasi: %s" % exc, RED)
-        finally:
-            self.q.put(("busy", False))
-
-    def _probe_log(self, msg):
-        """Teshis ciktisindan yalnizca anlamli satirlari gecirir."""
-        s = str(msg).strip()
-        if not s or set(s) <= {"=", " "}:
-            return
-        low = s.lower()
-        if "tamam" in low or "basarili" in low:
-            self.q.put(("log", (s, "neon")))
-        elif "kullanilmaz" in low or "basarisiz" in low or "rst" in low:
-            self.q.put(("log", (s, "red")))
-        elif "farkli" in low or "yanitiliyor" in low:
-            self.q.put(("log", (s, "amber")))
-        elif s.startswith(("0)", "1)", "2)", "3)", "SONUC")):
-            self.q.put(("log", (s, "cyan")))
+        def job():
+            self._probe()
+            self.log("Test tamamlandı, sonuç kaydedildi", "ok")
+            return IDLE
+        self._work("Test ediliyor", "Yaklaşık 10 saniye sürer", job)
 
     def clean_hosts(self):
-        if not hostsfile.is_admin():
-            self.log("hosts temizligi yonetici ister", AMBER)
-            if relaunch_as_admin(["--temizle"]):
-                self.root.after(400, self.root.destroy)
-            return
-        try:
-            hostsfile.remove(log=self._engine_log)
-            hostsfile.flush_dns(log=lambda *a: None)
-            self.log("hosts temizlendi", NEON)
-        except (PermissionError, OSError) as exc:
-            self.log("temizlenemedi: %s" % exc, RED)
-        self._refresh_hosts_badge()
+        def job():
+            try:
+                guard.clean()
+            except guard.GuardError as exc:
+                raise SessionError(str(exc)) from exc
+            self.log("Kalan yönlendirme temizlendi", "ok")
+            self.q.put(("notice", None))
+            return IDLE
+        self._work("Temizleniyor", "Yönetici onayı bekleniyor", job)
 
     def on_close(self):
-        if self.running or hostsfile.status()[0]:
-            self.log("kapatiliyor, temizlik yapiliyor...", DIM)
-            self._teardown()
-        self.root.destroy()
+        self.closing = True
+        if self.state == IDLE:
+            self.root.destroy()
+        elif self.state == ON:
+            self._work("Kapatılıyor", "Yönlendirme kaldırılıyor", self._stop)
+        # Mesgulse: suren is bitince asagidaki denetim kapatir.
+        else:
+            self._close_when_ready()
+
+    def _close_when_ready(self):
+        if self.state == ON:
+            self.on_close()
+        else:
+            self.root.after(150, self._close_when_ready)
+
+
+# ----------------------------------------------------------------- baslangic
+
+def _focus_existing():
+    """Program zaten aciksa onun penceresini one getirir."""
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32 = ctypes.windll.user32
+    except AttributeError:
+        return False
+    _focus_existing.mutex = k32.CreateMutexW(None, False, "Local\\discordpass-arayuz")
+    if ctypes.get_last_error() != 183:      # ERROR_ALREADY_EXISTS
+        return False
+    window = user32.FindWindowW("TkTopLevel", "discordpass")
+    if window:
+        user32.ShowWindow(window, 9)        # SW_RESTORE
+        user32.SetForegroundWindow(window)
+    return True
+
+
+def _dark_title_bar(root):
+    """Baslik cubugunu pencereyle ayni renge getirir (Windows 11; 10'da koyu)."""
+    try:
+        root.update_idletasks()
+        window = ctypes.windll.user32.GetParent(root.winfo_id())
+        r, g, b = (int(BG[i:i + 2], 16) for i in (1, 3, 5))
+        for attribute, value in ((20, 1), (35, r | g << 8 | b << 16)):
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                window, attribute, ctypes.byref(ctypes.c_int(value)), 4)
+    except (AttributeError, OSError):
+        pass
 
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    root = tk.Tk()
+    if argv[:1] == [guard.FLAG]:
+        return guard.run(argv[1:])
+    if argv[:1] == [guard.CLEAN_FLAG]:
+        return guard.run_clean()
+    if _focus_existing():
+        return 0
     try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)   # keskin yazi
-    except Exception:
+        # Pencere olusmadan ONCE cagrilmali; sonra etkisiz kalir, yazi bulanir.
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except (AttributeError, OSError):
         pass
-    app = App(root)
-
-    if "--temizle" in argv:
-        root.after(300, app.clean_hosts)
-    elif "--sistem" in argv:
-        app.mode.set("sistem")
-        root.after(300, app.connect)
-
+    root = tk.Tk()
+    root.withdraw()
+    App(root)
+    _dark_title_bar(root)
+    root.deiconify()
     root.mainloop()
     return 0
 

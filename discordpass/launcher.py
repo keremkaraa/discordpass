@@ -1,4 +1,4 @@
-"""Discord istemcisini yerel proxy'ye yonlendirerek baslatir.
+"""Discord'u ya da tarayiciyi yerel proxy'ye yonlendirerek baslatir.
 
 Discord bir Electron uygulamasi oldugu icin Chromium'un
 --proxy-server bayragini kabul eder. socks5:// semasi kullanildiginda
@@ -8,11 +8,14 @@ istedigimiz sey, cunku DNS'i biz DoH ile cozecegiz.
 
 from __future__ import annotations
 
+import ctypes
 import glob
 import json
 import os
-import shutil
+import re
 import subprocess
+import sys
+import time
 
 FLAVORS = ("Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment")
 
@@ -22,134 +25,146 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0)
 
 
+def _version_key(path):
+    """'...\\app-1.0.9273\\Discord.exe' -> (1, 0, 9273)
+
+    Metin olarak siralamak yaniltir: "app-1.0.10000" < "app-1.0.9273".
+    """
+    folder = os.path.basename(os.path.dirname(path))
+    return tuple(int(n) for n in re.findall(r"\d+", folder))
+
+
+def version_of(exe):
+    return ".".join(map(str, _version_key(exe)))
+
+
 def find_discord():
     """Kurulu Discord surumlerini (ad, exe yolu) olarak dondurur."""
-    local = os.environ.get("LOCALAPPDATA", "")
+    bases = [os.environ.get("LOCALAPPDATA", "")]
+    # Tum kullanicilar icin yapilan kurulum ProgramData/<kullanici> altina gider.
+    shared = os.environ.get("PROGRAMDATA")
+    if shared:
+        bases += glob.glob(os.path.join(glob.escape(shared), "*"))
     found = []
     for flavor in FLAVORS:
-        root = os.path.join(local, flavor)
-        if not os.path.isdir(root):
-            continue
-        exes = glob.glob(os.path.join(root, "app-*", flavor + ".exe"))
-        if exes:
-            # surum klasorleri isim sirasina gore artar; en yenisini al
-            found.append((flavor, sorted(exes)[-1]))
-        else:
+        for base in bases:
+            root = os.path.join(base, flavor)
+            exes = glob.glob(os.path.join(glob.escape(root), "app-*", flavor + ".exe"))
+            if exes:
+                found.append((flavor, max(exes, key=_version_key)))
+                break
             direct = os.path.join(root, flavor + ".exe")
             if os.path.isfile(direct):
                 found.append((flavor, direct))
+                break
     return found
 
 
-def skip_host_update(log=print):
-    """Discord'un acilistaki 'host update' kontrolunu kapatir.
+def restore_host_update(log=print):
+    """Eski surumun kapattigi Discord guncellemesini geri acar.
 
-    Discord acilirken once kendi surumunu guncellemeye calisir. Bu kontrol
-    Chromium'un ag yigini devreye girmeden once, native kodla yapildigi icin
-    --proxy-server bayragini gormez; engelli bir agda "Update failed -
-    retrying in N sec" ekraninda sonsuza kadar takilir ve uygulama hic
-    acilmaz. SKIP_HOST_UPDATE bu adimi atlatir, Electron baslar ve asil
-    trafik proxy uzerinden gider.
-
-    Discord'u guncellemek gerektiginde bu anahtari kaldirip engelsiz bir
-    aga baglanmak (ya da kurulumu yeniden indirmek) yeterli.
+    discordpass 1.0, "Update failed" ekranini atlatmak icin Discord'un ayar
+    dosyasina SKIP_HOST_UPDATE yaziyordu. Guncelleyici artik dogrudan
+    yonlendirildigi icin buna gerek yok; anahtar durdukca Discord eski
+    surumunde kalabilir. Yalnizca bizim ekledigimizi (yedekte olmayani) sileriz.
     """
     path = os.path.join(os.environ.get("APPDATA", ""), "discord", "settings.json")
-    if not os.path.isdir(os.path.dirname(path)):
-        return False
-    data = {}
-    if os.path.exists(path):
-        try:
-            with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, ValueError):
-            data = {}
-        if data.get("SKIP_HOST_UPDATE") is True:
-            return True
-        backup = path + ".discordpass-yedek"
-        if not os.path.exists(backup):
-            try:
-                shutil.copy(path, backup)
-                log("  Discord ayarlari yedeklendi: %s" % backup)
-            except OSError:
-                pass
-    data["SKIP_HOST_UPDATE"] = True
+    try:
+        with open(path + ".discordpass-yedek", encoding="utf-8") as fh:
+            before = json.load(fh)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return
+    if "SKIP_HOST_UPDATE" in before or "SKIP_HOST_UPDATE" not in data:
+        return
+    del data["SKIP_HOST_UPDATE"]
     try:
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(data, fh, indent=2)
-    except OSError as exc:
-        log("  SKIP_HOST_UPDATE yazilamadi: %s" % exc)
-        return False
-    log("  SKIP_HOST_UPDATE etkinlestirildi (guncelleme ekraninda takilmamak icin)")
-    return True
+        log("Discord'un otomatik güncellemesi yeniden açıldı")
+    except OSError:
+        pass
 
 
 def is_running(flavor):
     try:
+        # Cikti bayt olarak okunuyor: Turkce Windows'ta tasklist OEM kod
+        # sayfasiyla yazar, metin olarak cozmeye calismak hata verebilir.
         out = subprocess.run(
             ["tasklist", "/FI", "IMAGENAME eq %s.exe" % flavor, "/NH"],
-            capture_output=True, text=True, timeout=10,
-            creationflags=NO_WINDOW,
+            capture_output=True, timeout=10, creationflags=NO_WINDOW,
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return False
-    return ("%s.exe" % flavor).lower() in out.lower()
+    return ("%s.exe" % flavor).lower().encode() in out.lower()
 
 
-def launch(cfg, flavor=None, log=print, use_proxy_flag=True):
-    """Discord'u baslatir. Basarili olursa True doner.
+def close_discord(flavor, timeout=8):
+    """Calisan Discord'u kapatir. Kapandiysa True."""
+    deadline = time.monotonic() + timeout
+    while is_running(flavor):
+        if time.monotonic() > deadline:
+            return False
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/IM", "%s.exe" % flavor],
+                           capture_output=True, timeout=10,
+                           creationflags=NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        time.sleep(0.4)
+    return True
 
-    use_proxy_flag=False, `sistem` (hosts + saydam dinleyici) modu icindir:
-    orada yonlendirmeyi hosts dosyasi yapar, SOCKS5 proxy hic acilmaz.
-    Bayragi yine de vermek Discord'u bos bir porta yollar ve uygulama
-    ERR_PROXY_CONNECTION_FAILED ile acilmaz.
+
+def _spawn(args, cwd=None):
+    """Bagimsiz bir surec baslatir."""
+    if getattr(sys, "frozen", False) and os.name == "nt":
+        # PyInstaller DLL arama yolunu kendi gecici klasorune cevirir ve bu
+        # ayar cocuk sureclere gecer; Discord bizim DLL'lerimizi yuklemesin.
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
+    return subprocess.Popen(args, cwd=cwd, creationflags=DETACHED,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+
+
+def launch(port, flavor=None, log=print):
+    """Discord'u baslatir. (surec, exe yolu) ya da basarisizsa None doner.
+
+    --proxy-server yalnizca Chromium tarafini yonlendirir. Guncelleyici ayri
+    bir kod yolu; onu hosts + saydam dinleyici yakalar. Ikisi birlikte gerekli:
+      - bayrak olmadan  : *.discord.media gibi onceden bilinemeyen adlar kacar
+      - hosts olmadan   : uygulama "Update failed" ekranindan oteye gecemez
     """
     found = find_discord()
-    if not found:
-        log("Discord kurulumu bulunamadi (%LOCALAPPDATA%\\Discord bekleniyordu).")
-        log("")
-        log("Masaustu uygulamasi olmadan da kullanabilirsin: proxy calisirken")
-        log("  python -m discordpass pac")
-        log("ile PAC dosyasi uret, tarayiciya tanit ve discord.com/app adresine git.")
-        log("")
-        log("Uygulamayi kurduktan sonra elle baslatmak icin:")
-        log('  Discord.exe --proxy-server="socks5://%s:%d"'
-            % (cfg.listen_host, cfg.listen_port))
-        return False
-
     if flavor:
         found = [f for f in found if f[0].lower() == flavor.lower()] or found
+    if not found:
+        log("Kurulu bir Discord bulunamadı")
+        return None
     name, exe = found[0]
 
     if is_running(name):
-        log("%s su anda calisiyor." % name)
-        log("Chromium proxy bayragi yalnizca uygulama ilk acilisinda islenir;")
-        log("bu yuzden once tamamen kapatman gerekiyor (sistem tepsisindeki")
-        log("simgeye sag tikla -> Quit %s). Sonra bu komutu tekrar calistir." % name)
-        return False
+        # Bayrak yalnizca ilk acilista islenir ve pencereyi kapatmak Discord'u
+        # kapatmaz (sistem tepsisinde kalir), o yuzden yeniden baslatiyoruz.
+        log("%s zaten açık, yeniden başlatılıyor" % name)
+        if not close_discord(name):
+            log("%s kapatılamadı. Sistem tepsisindeki simgeye sağ tıklayıp "
+                "\"Quit %s\" de, sonra yeniden dene." % (name, name))
+            return None
 
-    skip_host_update(log)
+    restore_host_update(log)
 
     # Not: --proxy-bypass-list=<-loopback> kullanmiyoruz. Chromium loopback'i
     # zaten ortuk olarak baypas eder; o bayrak bunu TERSINE cevirip 127.0.0.1
     # trafigini de proxy'ye sokar ve Discord'un yerel RPC'sini bozabilir.
-    args = [exe]
-    if use_proxy_flag:
-        args.append("--proxy-server=socks5://%s:%d"
-                    % (cfg.listen_host, cfg.listen_port))
-    log("Baslatiliyor: %s" % name)
-    log("  %s" % exe)
-    if use_proxy_flag:
-        log("  proxy: socks5://%s:%d" % (cfg.listen_host, cfg.listen_port))
-    else:
-        log("  yonlendirme: hosts + saydam dinleyici (proxy bayragi yok)")
+    log("%s %s açılıyor" % (name, version_of(exe)))
     try:
-        subprocess.Popen(args, cwd=os.path.dirname(exe), creationflags=DETACHED,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = _spawn([exe, "--proxy-server=socks5://127.0.0.1:%d" % port],
+                         cwd=os.path.dirname(exe))
     except OSError as exc:
-        log("Baslatilamadi: %s" % exc)
-        return False
-    return True
+        log("%s başlatılamadı: %s" % (name, exc))
+        return None
+    return process, exe
 
 
 BROWSERS = (
@@ -175,7 +190,7 @@ def find_browsers():
     return out
 
 
-def launch_browser(cfg, which=None, url="https://discord.com/app", log=print):
+def launch_browser(port, which=None, url="https://discord.com/app", log=print):
     """Tarayiciyi ayri bir profille, proxy'ye bagli olarak acar.
 
     Ayri profil kullanmamizin sebebi: Chromium proxy bayragini yalnizca
@@ -184,13 +199,11 @@ def launch_browser(cfg, which=None, url="https://discord.com/app", log=print):
     kullanicinin gunluk tarayicisi hic etkilenmez.
     """
     found = find_browsers()
-    if not found:
-        log("Chromium tabanli tarayici bulunamadi (Chrome / Edge / Brave).")
-        log("Firefox kullaniyorsan PAC yontemi icin:  python -m discordpass pac")
-        return False
-
     if which:
         found = [b for b in found if b[0].lower() == which.lower()] or found
+    if not found:
+        log("Chrome, Edge ya da Brave bulunamadı")
+        return False
     name, exe = found[0]
 
     profile = os.path.join(
@@ -198,27 +211,17 @@ def launch_browser(cfg, which=None, url="https://discord.com/app", log=print):
         "discordpass", "%s-profil" % name.lower())
     os.makedirs(profile, exist_ok=True)
 
-    args = [
-        exe,
-        "--user-data-dir=%s" % profile,
-        "--proxy-server=socks5://%s:%d" % (cfg.listen_host, cfg.listen_port),
-        "--no-first-run",
-        "--no-default-browser-check",
-        url,
-    ]
-    log("Tarayici aciliyor: %s" % name)
-    log("  profil : %s" % profile)
-    log("  proxy  : socks5://%s:%d" % (cfg.listen_host, cfg.listen_port))
-    log("  adres  : %s" % url)
+    log("%s açılıyor (Discord için ayrı profil)" % name)
     try:
-        subprocess.Popen(args, creationflags=DETACHED,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _spawn([exe,
+                "--user-data-dir=%s" % profile,
+                "--proxy-server=socks5://127.0.0.1:%d" % port,
+                "--no-first-run",
+                "--no-default-browser-check",
+                url])
     except OSError as exc:
-        log("Tarayici baslatilamadi: %s" % exc)
+        log("%s başlatılamadı: %s" % (name, exc))
         return False
-    log("")
-    log("Bu pencere yalnizca Discord icin ayrilmis ayri bir profil kullaniyor;")
-    log("gunluk tarayicin ve oturumlarin etkilenmez.")
     return True
 
 

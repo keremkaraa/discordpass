@@ -13,7 +13,7 @@ Bu program ikisini de asiyor: alan adlarini sifreli DNS (DoH) ile
 cozuyor, ardindan TLS paketini ortadan ikiye bolerek gonderiyor -
 sunucu birlestiriyor, aradaki denetim cihazi birlestiremiyor.
 
-Yonetici hakki yalnizca SISTEM modunda, sadece hosts dosyasi icin
+Yonetici hakki yalnizca masaustu modunda, sadece hosts dosyasi icin
 gerekiyor. Cekirdek surucusu kurmaz, sistem ayarlarini degistirmez,
 Discord disindaki hicbir baglantiya dokunmaz.
 
@@ -31,38 +31,32 @@ ILK ACILIS
    (Uyarinin sebebi programin imzali olmamasi. Kaynak kodu acik,
     isteyene verilir.)
 
-2) Programi ac ve once TESHIS dugmesine bas.
-   BU ADIM ONEMLI: her operatorun engelleme yontemi biraz farkli.
-   Teshis senin baglantinda hangi yontemin ise yaradigini olcup
-   kaydeder. Bir kez yapman yeterli.
+2) "Masaustu uygulamasi" ya da "Tarayici" sec, "Baglan"a bas.
 
-3) Mod sec ve BAGLAN'a bas.
+3) Ilk baglantida program agini yaklasik 10 saniye test eder ve senin
+   baglantinda calisan yontemi kaydeder. Sonraki acilislarda beklemezsin.
 
 
 IKI MOD
 -------
-TARAYICI  (yonetici gerekmez)
-  Chrome'u ayri bir profille acar ve Discord'un web surumune girer.
-  Gunluk tarayicin ve acik oturumlarin etkilenmez.
-  En hizli ve en zararsiz yol. Sesli sohbet de calisir.
+MASAUSTU UYGULAMASI  (yonetici onayi ister)
+  Kurulu Discord'u acar; zaten aciksa kapatip yeniden baslatir.
+  Onay yalnizca hosts dosyasina birkac satir yazmak icindir.
 
-SISTEM  (yonetici ister)
-  Masaustu Discord uygulamasi icin. hosts dosyasina birkac satir
-  yazip 443/80 portlarinda saydam bir dinleyici acar.
-  Bu mod gerekli, cunku Discord ilk acilista modullerini indirirken
-  Chromium'un proxy ayarini kullanmayan bir kod yolundan geciyor;
-  normal proxy ona yetmiyor.
-
-Masaustu uygulamasi kurulu degilse TARAYICI modunu kullan.
+TARAYICI  (onay gerekmez)
+  Discord'un web surumunu Chrome, Edge ya da Brave'in ayri bir
+  profilinde acar. Gunluk tarayicin ve acik oturumlarin etkilenmez.
 
 
 ONEMLI
 ------
-* Program acikken pencereyi KAPATMA. Kapatirsan baglanti kesilir.
-* SISTEM modunda cikista hosts kayitlari otomatik temizlenir.
-  Bilgisayar aniden kapanir da kayitlar kalirsa Discord'a hic
-  erisemezsin; o zaman programi yonetici olarak acip
-  HOSTS TEMIZLE dugmesine bas.
+* Discord'u kendi kisayolundan degil, bu programdan ac.
+* Bagliyken pencereyi KAPATMA, kucultebilirsin. Kapatirsan baglanti
+  kesilir. hosts kayitlari cikista kendiliginden silinir.
+* Bilgisayar aniden kapanir da kayitlar kalirsa Discord'a hic
+  erisemezsin. Programi ac, ustte cikan uyarida "Temizle"ye bas.
+* Ana sayfadaki gecikme yalnizca olcumdur. Program gecikmeyi
+  dusurmez.
 * Antivirus programlari bu tur tek dosya Python uygulamalarina
   bazen yanlis alarm verir. Dosya bir Python betiginin paketlenmis
   halidir, kaynagi acik.
@@ -70,12 +64,15 @@ ONEMLI
 
 CALISMAZSA
 ----------
-* Once TESHIS'e bas. Cikti "calisan strateji bulunamadi" diyorsa
-  engelleme sende daha derin uygulaniyor demektir (IP bazli);
-  bu durumda yurt disinda kendi sunucun uzerinden tunel gerekir.
-* "port acilamadi" hatasi: baska bir discordpass penceresi aciktir,
-  ya da 443/80 portunu baska bir program kullaniyordur.
-* Masaustu Discord guncelleme ekraninda takilirsa SISTEM modunda ac.
+* Internet saglayicin ya da agin degistiyse soldaki "Baglanti testi"
+  sayfasindan testi yeniden calistir.
+* "Hicbir yontem ise yaramadi" diyorsa engelleme sende daha derin
+  uygulaniyor demektir (IP bazli); bu durumda VPN gerekir.
+* "443 numarali port kullanimda": IIS, VMware ya da baska bir engel
+  asma araci aciktir. Kapatip yeniden dene.
+* Discord guncellendikten sonra sesli sohbet baglanmazsa
+  "Discord'u yeniden baslat" dugmesine bas.
+* Sorun surerse "Kayitlar" sayfasindaki "Kopyala" ile kayitlari al.
 
 
 ===============================================================

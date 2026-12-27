@@ -43,6 +43,17 @@ DISCORD_SUFFIXES = (
     "discord.dev",
     "discord.app",
     "discordstatus.com",
+    # davet, hediye ve etkinlik (Activities) alan adlari
+    "discord.co",
+    "discord.new",
+    "discord.gift",
+    "discord.gifts",
+    "discord.store",
+    "discord.tools",
+    "dis.gd",
+    "discordsays.com",
+    "discordactivities.com",
+    "discord-activities.com",
 )
 
 # DNS-over-HTTPS sunuculari. Dogrudan IP ile baglanildigi icin
@@ -108,6 +119,7 @@ class Config:
     connect_timeout: float = 8.0
     doh_servers: list = field(default_factory=lambda: list(DOH_SERVERS))
     extra_suffixes: list = field(default_factory=list)
+    mode: str = ""              # son kullanilan mod; bos = ilk acilis
     verbose: bool = False
 
     @property

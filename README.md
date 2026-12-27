@@ -31,16 +31,36 @@ programın dijital imzasının olmaması. **Ek bilgi → Yine de çalıştır** 
 
 ## Kullanım
 
-### 1. Önce TEŞHİS
+### 1. Bağlan
 
-Programı aç ve **ilk iş TEŞHİS düğmesine bas.**
+Programı aç, **Masaüstü uygulaması** ya da **Tarayıcı** seç, **Bağlan**'a bas.
 
-Bu adım atlanmamalı. Her internet sağlayıcısı engellemeyi biraz farklı yapıyor;
-teşhis senin bağlantında tam olarak neyin engellendiğini ölçüyor ve hangi
-yöntemin işe yaradığını bulup kaydediyor. Yaklaşık 10 saniye sürüyor ve bir kez
-yapman yeterli.
+İlk bağlantıda program ağını yaklaşık 10 saniye test eder. Her internet
+sağlayıcısı engellemeyi biraz farklı yapıyor; test, senin bağlantında hangi
+yöntemin işe yaradığını bulup kaydeder. Sonraki açılışlarda bu adım atlanır.
 
-Teşhis üç şeyi sırayla kontrol eder:
+| Mod | Ne yapar |
+|---|---|
+| **Masaüstü uygulaması** | Kurulu Discord'u açar. Discord zaten açıksa kapatıp yeniden başlatır. Her bağlantıda bir kez yönetici onayı ister; onay yalnızca `hosts` dosyasına birkaç satır yazmak içindir. |
+| **Tarayıcı** | Discord'un web sürümünü Chrome, Edge ya da Brave'in ayrı bir profilinde açar. Yönetici onayı istemez. Günlük tarayıcın, sekmelerin ve oturumların etkilenmez. |
+
+### 2. Pencereyi açık bırak
+
+Program kapanırsa bağlantı da kesilir. Küçültüp arka planda bırakabilirsin.
+Kapattığında `hosts` dosyasına yazılan satırlar kendiliğinden silinir.
+
+Ana sayfada bağlıyken şunları görürsün:
+
+- **Gecikme, dalgalanma, kayıp:** Discord'un mesajlaşma sunucusuna iki saniyede
+  bir yapılan gerçek ölçüm. Sesli sohbetteki gecikme farklı olabilir. Program
+  gecikmeyi düşürmez, yalnızca gösterir.
+- **Bağlantı durumu:** Güncelleyici, uygulama, mesajlaşma ve sesli sohbetten
+  hangilerinin bağlandığı.
+
+### Bağlantı testi
+
+Sağlayıcını ya da ağını değiştirdiysen soldaki **Bağlantı testi** sayfasından
+testi yeniden çalıştır. Üç şeyi sırayla kontrol eder:
 
 | Kontrol | Ne bakar |
 |---|---|
@@ -48,28 +68,8 @@ Teşhis üç şeyi sırayla kontrol eder:
 | Adres kontrolü | Sağlayıcın Discord'un adresini yanlış veriyor mu |
 | Bağlantı kontrolü | Doğru adrese gidince bağlantı kesiliyor mu, kesiliyorsa hangi yöntem bunu aşıyor |
 
-Sonuçta "record:sni-mid çalışıyor" gibi bir satır görürsün. Bu, seçilen yöntemin
-adı — ne anlama geldiğini aşağıdaki [Nasıl çalışır](#nasıl-çalışır) bölümünde
-anlattım.
-
-### 2. Mod seç ve bağlan
-
-**TARAYICI** — Yönetici hakkı istemez. Chrome'u ayrı bir profille açar ve
-Discord'un web sürümüne girer. Günlük tarayıcın, açık sekmelerin ve oturumların
-hiç etkilenmez. Sesli sohbet dahil her şey çalışır. Çoğu kişi için yeterli.
-
-**SİSTEM** — Masaüstü Discord uygulaması için. Yönetici hakkı ister (yalnızca
-`hosts` dosyasına birkaç satır yazmak için). Program bunu fark edip yetki
-istemini kendisi açar.
-
-Mod seçtikten sonra **BAĞLAN**'a bas. Discord açılır.
-
-### 3. Pencereyi açık bırak
-
-Program kapanırsa bağlantı da kesilir. Küçültüp arka planda bırakabilirsin.
-
-SİSTEM modunda pencereyi kapattığında `hosts` dosyasına yazılan satırlar
-otomatik temizlenir.
+Sonuçta "record:sni-mid" gibi bir ad görürsün. Bu, seçilen yöntemin adı; ne
+anlama geldiği [Nasıl çalışır](#nasıl-çalışır) bölümünde anlatılıyor.
 
 ---
 
@@ -125,8 +125,8 @@ Benzer araçlar (GoodbyeDPI gibi) bilgisayarın tüm ağ trafiğini yakalamak i�
 bağlantıyı zaten kendimiz kuruyoruz — Discord bize bağlanıyor, biz sunucuya
 bağlanıyoruz. Aradaki verinin nasıl gönderileceğine kendimiz karar veriyoruz.
 
-Bu yüzden yönetici hakkı yalnızca SİSTEM modunda ve yalnızca `hosts` dosyası
-için gerekiyor.
+Bu yüzden yönetici hakkı yalnızca masaüstü modunda ve yalnızca `hosts` dosyası
+için gerekiyor. Pencerenin kendisi ve Discord yönetici olarak çalışmaz.
 
 ### Şifrelemeye dokunuyor muyuz?
 
@@ -143,23 +143,32 @@ Discord dışındaki hiçbir adres bu programdan geçmiyor; `google.com` veya
 
 ## Sorun giderme
 
-**"Çalışan strateji bulunamadı"**
-Teşhis denediği yöntemlerin hiçbiri işe yaramadıysa engelleme sende daha derinde
+**"Hiçbir yöntem bu bağlantıda işe yaramadı"**
+Testin denediği yöntemlerin hiçbiri işe yaramadıysa engelleme sende daha derinde
 uygulanıyor demektir (adres bazlı engelleme). Bu durumda yerel çözüm yetmez;
-yurt dışında kendi sunucun üzerinden tünel gerekir.
+VPN ya da yurt dışında kendi sunucun üzerinden tünel gerekir.
 
 **Masaüstü Discord "Update failed" ekranında takılıyor**
-SİSTEM modunda aç. Discord ilk açılışta modüllerini indirirken normal proxy
-ayarını kullanmayan bir kod yolundan geçiyor; SİSTEM modu bunu da yakalıyor.
+Discord'u kendi kısayolundan değil, programdan **Masaüstü uygulaması** moduyla
+aç. Sürümün 1.1.0'dan eskiyse güncelle: eski sürüm Discord'un yeni indirme
+sunucusunu tanımıyordu.
 
-**"Port açılamadı"**
-Başka bir discordpass penceresi açıktır, ya da 443/80 portunu başka bir program
-kullanıyordur.
+**Sesli sohbet bağlanmıyor**
+Discord açıkken güncellendiyse program bunu haber verir. **Discord'u yeniden
+başlat** düğmesine bir kez bas.
 
-**Discord'a hiç erişemiyorum, program da açılmıyor**
-SİSTEM modunda bilgisayar aniden kapandıysa `hosts` kayıtları kalmış olabilir.
-Programı yönetici olarak açıp **HOSTS TEMİZLE**'ye bas. Komut satırından:
-`discordpass hosts --kaldir`
+**"443 numaralı port kullanımda"**
+443 portunu başka bir program kullanıyor: IIS, VMware ya da başka bir engel aşma
+aracı. Onu kapatıp yeniden dene.
+
+**"Windows hosts kaydını dikkate almıyor"** (Kayıtlar sayfasında)
+Açık bir VPN ya da DNS programı adres çözümünü kendi üzerine almış. Kapatıp
+yeniden bağlan.
+
+**Discord'a hiç erişemiyorum**
+Bilgisayar bağlantı açıkken aniden kapandıysa `hosts` kayıtları kalmış olabilir.
+Programı aç; kalan kayıt varsa üstte bir uyarı çıkar, **Temizle**'ye bas. Komut
+satırından: `discordpass hosts --kaldir`
 
 **Antivirüs uyarı veriyor**
 Tek dosya hâlinde paketlenmiş Python programlarında yaygın bir yanlış alarm.
@@ -180,14 +189,22 @@ Komut satırını tercih edersen:
 | Komut | İşlevi |
 |---|---|
 | `python -m discordpass arayuz` | Grafik arayüz |
+| `python -m discordpass baslat` | Test + masaüstü Discord (yönetici onayı ister) |
+| `python -m discordpass tarayici` | Tarayıcıda Discord web |
 | `python -m discordpass teshis` | Engeli ölçer, ayarları seçer |
-| `python -m discordpass tarayici` | Proxy + tarayıcıda Discord web |
-| `python -m discordpass sistem` | hosts + saydam dinleyici + Discord (yönetici) |
-| `python -m discordpass baslat` | Teşhis + SOCKS5 proxy + Discord |
 | `python -m discordpass dogrula` | Seçili yöntem çalışıyor mu |
+| `python -m discordpass proxy` | Yalnızca SOCKS5 proxy |
 | `python -m discordpass hosts --kaldir` | hosts kayıtlarını temizler |
 | `python -m discordpass pac` | Tarayıcı için PAC dosyası üretir |
 | `python -m discordpass ayar` | Ayarları gösterir |
+
+Eski `sistem` komutu da duruyor ve `baslat` ile aynı işi yapıyor.
+
+Testler:
+
+```bash
+python -m unittest
+```
 
 Kendi exe'ni derlemek için:
 
@@ -205,7 +222,9 @@ python -m PyInstaller --noconsole --onefile --name discordpass discordpass_app.p
 
 ### Parçalama yöntemleri
 
-`teshis` bunları sırayla dener, ilk çalışanı seçer ve kaydeder:
+Test bunları sırayla dener, en çok adreste çalışanı seçer ve kaydeder. Bağlıyken
+bir adreste seçili yöntem sonuç vermezse o adres için diğerleri kendiliğinden
+denenir ve çalışan hatırlanır:
 
 | Yöntem | Ne yapar |
 |---|---|
@@ -242,31 +261,40 @@ göndermediğinden hangi alan adını sorduğumuz görünmez.
 
 ### İki yönlendirme yolu
 
-**SOCKS5 (tarayıcı modu)** — Chromium `--proxy-server=socks5://` ile
-başlatıldığında alan adı çözümlemesini de proxy'ye devreder, bu yüzden DNS'i
-biz hallederiz.
+**SOCKS5** — Chromium `--proxy-server=socks5://` ile başlatıldığında alan adı
+çözümlemesini de proxy'ye devreder, bu yüzden DNS'i biz hallederiz. Tarayıcı modu
+yalnızca bunu kullanır.
 
-**hosts + saydam dinleyici (sistem modu)** — Discord'un modül indirmesi Node.js
-katmanında yapılır ve Chromium'un `--proxy-server` bayrağını görmez; engelli bir
-ağda uygulama "Update failed" ekranında takılır ve Electron hiç başlamaz. hosts
-yönlendirmesi tüm katmanları yakalar. Bu modda Discord'a proxy bayrağı
-**verilmez** — verilirse boş bir porta bağlanıp `ERR_PROXY_CONNECTION_FAILED`
-alır.
+**hosts + saydam dinleyici** — Masaüstü Discord'un güncelleyicisi Chromium değil,
+ayrı bir modüldür ve bu bayrağı görmez. Aralık 2026'da çıkan 1.0.9273 sürümünden
+beri `HTTP_PROXY` / `HTTPS_PROXY` değişkenlerini de okumuyor. hosts yönlendirmesi
+bütün katmanları yakalar.
+
+Masaüstü modu **ikisini birlikte** kullanır:
+
+| Trafik | Yol |
+|---|---|
+| Güncelleyici (`updates.discord.com`, `*.dl2.discordapp.net`) | hosts |
+| Uygulama, mesajlaşma, görseller | SOCKS5; Discord kendini yeniden başlatırsa hosts |
+| Bölgesel ve ses sunucuları (`gateway-*.discord.gg`, `*.discord.media`) | SOCKS5 |
+
+Son satırdaki adlar değişken olduğu ve hosts dosyası joker karakter
+desteklemediği için tek tek yazılamaz. Ses verisinin kendisi UDP ile gider, ama
+ses oturumu TLS üzerinden kurulur; bayrak bu yüzden gerekli. Discord güncellenip
+kendini yeniden başlatırsa bayrağı kaybeder, program da bunu fark edip bir kez
+yeniden başlatmanı önerir.
 
 ### hosts güvenlik ağı
 
-hosts kayıtları dururken dinleyici çalışmazsa Discord'a hiç erişilemez. Temizlik
-üç yola bağlı: normal çıkış (`atexit`), `Ctrl+C`, ve konsol penceresinin çarpı
-ile kapatılması (`SetConsoleCtrlHandler`). Kayıt geride kalırsa diğer komutlar
-açılışta uyarır. hosts'un yedeği `hosts.discordpass-yedek` olarak alınır ve
-yazılanlar iki işaret satırı arasında tutulur.
+hosts kayıtları dururken dinleyici çalışmazsa Discord'a hiç erişilemez. Bu yüzden
+kayıtları arayüz değil, yönetici onayıyla açılan ayrı ve küçük bir süreç (bekçi)
+yazar. Bekçi arayüzü izler; arayüz kapansa, çökse ya da Görev Yöneticisi'nden
+sonlandırılsa bile kayıtları siler. Yalnızca bilgisayarın aniden kapanması
+kayıtları geride bırakabilir; bir sonraki açılışta program bunu görüp temizlemeyi
+önerir.
 
-### Kapsam dışı
-
-hosts dosyası joker karakter desteklemediği için sabit alan adları tek tek
-yazılır. Sesli sohbet sunucuları (`*.discord.media`) dinamik üretildiğinden bu
-listeye giremez; ancak onlar UDP üzerinden ve SNI taşımadan konuşur, yani DPI'ın
-yakalayacağı bir şey yoktur.
+hosts'un yedeği `hosts.discordpass-yedek` olarak alınır, yazılanlar iki işaret
+satırı arasında tutulur ve dosyanın geri kalanına baytı baytına dokunulmaz.
 
 ### Dosya yapısı
 
@@ -275,13 +303,18 @@ discordpass/
   config.py      ayarlar, hedef alan adları, yöntem listesi
   doh.py         DNS-over-HTTPS çözücü (kendi DNS wire-format kodlayıcısı)
   tlsutil.py     ClientHello ayrıştırma + parçalama yöntemleri
-  proxy.py       SOCKS5 sunucusu ve bağlantı aktarımı
+  relay.py       ortak motor: sunucuya bağlanma, yöntem değiştirme, aktarım
+  proxy.py       SOCKS5 sunucusu
   sniproxy.py    443/80 saydam SNI yönlendiricisi
   hostsfile.py   hosts dosyası yönetimi
-  probe.py       teşhis ve otomatik yöntem seçimi
+  guard.py       hosts kayıtlarını yazıp silen yetkili bekçi süreci
   launcher.py    Discord/tarayıcı başlatma, PAC üretimi
-  gui.py         grafik arayüz
+  session.py     bir bağlantının bütün adımları, gecikme ölçümü
+  probe.py       test ve otomatik yöntem seçimi
+  widgets.py     arayüzün çizimi ve bileşenleri
+  gui.py         arayüzün akışı
   __main__.py    komut satırı arayüzü
+tests/               motorun ve oturumun testleri (sahte bir DPI'a karşı)
 discordpass_app.py   exe giriş noktası
 ```
 

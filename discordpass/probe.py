@@ -15,13 +15,17 @@ from __future__ import annotations
 import socket
 import ssl
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from . import tlsutil
 from .config import DOH_CANDIDATES, STRATEGY_HELP, STRATEGY_ORDER
 from .doh import DohResolver, check_server
-from .proxy import write_fragmented
+from .relay import write_fragmented
 
-TEST_HOSTS = ("discord.com", "gateway.discord.gg", "cdn.discordapp.com")
+# Son ikisi masaustu uygulamasinin guncelleyicisi: discord.com acilip bunlar
+# acilmiyorsa tarayici calisir ama uygulama "Update failed" ekraninda kalir.
+TEST_HOSTS = ("discord.com", "gateway.discord.gg", "cdn.discordapp.com",
+              "updates.discord.com", "stable.dl2.discordapp.net")
 
 
 class Result:
@@ -99,11 +103,18 @@ def tls_handshake(host, ip, strategy, timeout=8.0, delay_ms=6):
             pass
 
 
+def _parallel(fn, items):
+    """fn'i butun ogelere ayni anda uygular, sonuclari sirasiyla dondurur."""
+    items = list(items)
+    with ThreadPoolExecutor(max_workers=max(1, len(items))) as pool:
+        return list(zip(items, pool.map(fn, items)))
+
+
 def scan_doh(cfg, log=print):
     """Aday DoH sunucularini tarar, calisanlari cfg'ye yazar."""
     working = []
-    for server in DOH_CANDIDATES:
-        ok, detail, secs = check_server(server, cfg.connect_timeout)
+    for server, (ok, detail, secs) in _parallel(
+            lambda s: check_server(s, cfg.connect_timeout), DOH_CANDIDATES):
         if ok:
             working.append((secs, server))
         log("  %-18s %-9s %5.2fs  %s"
@@ -114,17 +125,30 @@ def scan_doh(cfg, log=print):
     return [s for _secs, s in working]
 
 
-def diagnose(cfg, log=print):
-    """Tam teshis. Calisan bir strateji bulursa adini dondurur, yoksa None."""
+def _resolve_or_none(resolver, host):
+    try:
+        return sorted(resolver.resolve(host))
+    except Exception:
+        return None
+
+
+def diagnose(cfg, log=print, step=lambda state, text: None):
+    """Tam teshis. Calisan bir strateji bulursa adini dondurur, yoksa None.
+
+    log  : komut satiri icin ayrintili cikti
+    step : arayuz icin ozet; durum "ok" / "warn" / "error"
+    """
     log("=" * 66)
     log("0) DNS-over-HTTPS SUNUCULARI  -  hangileri bu makineden kullanilabilir")
     log("=" * 66)
     working = scan_doh(cfg, log)
     if not working:
         log("\nHicbir DoH sunucusuna ulasilamadi. Internet baglantisini kontrol et.")
+        step("error", "Şifreli DNS sunucularına ulaşılamadı. İnternet bağlantını kontrol et")
         return None
     log("  -> kullanilacak sira: %s" % ", ".join(cfg.doh_servers))
     log("")
+    step("ok", "Şifreli DNS: %d sunucu çalışıyor" % len(working))
 
     resolver = DohResolver(cfg.doh_servers, log=(log if cfg.verbose else (lambda *a: None)))
 
@@ -132,93 +156,103 @@ def diagnose(cfg, log=print):
     log("1) DNS KONTROLU  -  ISP cozumu ile DoH cozumu karsilastiriliyor")
     log("=" * 66)
 
-    doh_addrs = {}
+    targets = {}
     poisoned = False
-    for host in TEST_HOSTS:
-        sys_ips = system_resolve(host)
-        try:
-            doh_ips = sorted(resolver.resolve(host))
-        except Exception as exc:
-            log("  %-22s DoH BASARISIZ: %s" % (host, exc))
+    for host, (sys_ips, doh_ips) in _parallel(
+            lambda h: (system_resolve(h), _resolve_or_none(resolver, h)), TEST_HOSTS):
+        if not doh_ips:
+            log("  %-26s DoH BASARISIZ" % host)
             continue
-        doh_addrs[host] = doh_ips
+        targets[host] = doh_ips[0]
         same = bool(set(sys_ips) & set(doh_ips))
-        if not same:
-            poisoned = True
+        poisoned = poisoned or not same
         log("  %s" % host)
         log("      sistem : %s" % ", ".join(sys_ips))
         log("      DoH    : %s" % ", ".join(doh_ips))
         log("      -> %s" % ("ESLESIYOR" if same else "FARKLI  <-- DNS yanitiliyor"))
 
-    if not doh_addrs:
+    if not targets:
         log("\nDoH sunucularina hic ulasilamadi. Internet baglantisini kontrol et.")
+        step("error", "Discord'un adresi öğrenilemedi. İnternet bağlantını kontrol et")
         return None
+    if poisoned:
+        step("warn", "Sağlayıcın Discord için yanlış adres veriyor (bu aşılıyor)")
+    else:
+        step("ok", "Sağlayıcının verdiği adresler doğru")
+
+    def attempt(strategy):
+        return dict(_parallel(
+            lambda h: tls_handshake(h, targets[h], strategy,
+                                    cfg.connect_timeout, cfg.frag_delay_ms), targets))
 
     log("")
     log("=" * 66)
     log("2) TLS KONTROLU  -  gercek IP'ye SNI ile baglanmayi deniyoruz")
     log("=" * 66)
+    base = attempt("direct")
+    for host, res in base.items():
+        log("  %-26s @ %-15s %s" % (host, targets[host], res.detail))
 
-    host = "discord.com"
-    ip = doh_addrs.get(host, [None])[0]
-    if ip is None:
-        host, ips = next(iter(doh_addrs.items()))
-        ip = ips[0]
-
-    base = tls_handshake(host, ip, "direct", cfg.connect_timeout, cfg.frag_delay_ms)
-    log("  %s @ %s  parcalamasiz  ->  %s" % (host, ip, base.detail))
-
-    if base.ok:
+    if all(base.values()):
         log("")
         log("SONUC: Bu baglantida SNI bazli DPI engeli goremedim.")
         if poisoned:
             log("Ama DNS yanitiliyor: tek basina DoH cozumu yeterli olabilir.")
             log("Onerilen strateji: direct  (yalnizca DoH devrede)")
-            return "direct"
-        log("Discord'a zaten erisebiliyor olman lazim.")
+        else:
+            log("Discord'a zaten erisebiliyor olman lazim.")
+        step("ok", "Bağlantı kesilmiyor, paket bölmeye gerek yok")
         return "direct"
+    step("warn", "%d adresin %d tanesinde bağlantı kesiliyor, yöntem aranıyor"
+         % (len(base), sum(not r for r in base.values())))
 
     log("")
     log("=" * 66)
     log("3) STRATEJI TARAMASI  -  hangi parcalama engeli asiyor")
     log("=" * 66)
 
-    winner = None
+    winner, best = None, 0
     for strat in STRATEGY_ORDER:
         if strat == "direct":
             continue
-        res = tls_handshake(host, ip, strat, cfg.connect_timeout, cfg.frag_delay_ms)
-        mark = "BASARILI" if res.ok else "basarisiz"
-        log("  %-16s %-9s %5.2fs   %s" % (strat, mark, res.seconds, res.detail))
-        if res.ok and winner is None:
-            winner = strat
-            # ilk calisani bulduk ama kalanlari da gostermek icin devam etmiyoruz
+        results = attempt(strat)
+        score = sum(map(bool, results.values()))
+        bad = ["%s: %s" % (h, r.detail) for h, r in results.items() if not r]
+        log("  %-16s %d/%d   %s" % (strat, score, len(results),
+                                    bad[0] if bad else "hepsi gecti"))
+        if score > best:
+            winner, best = strat, score
+        if score == len(results):
             break
 
     log("")
     if winner:
-        log("SONUC: '%s' calisiyor." % winner)
+        log("SONUC: '%s' calisiyor (%d/%d adres)." % (winner, best, len(targets)))
         log("       %s" % STRATEGY_HELP.get(winner, ""))
+        step("ok" if best == len(targets) else "warn",
+             "Çalışan yöntem bulundu: %s (%d/%d adres)" % (winner, best, len(targets)))
     else:
         log("SONUC: Denenen stratejilerin hicbiri bu baglantida ise yaramadi.")
         log("       Bu, engelin SNI'den daha derin uygulandigini gosterir")
         log("       (IP bazli engel ya da baglanti kotasi). Bu durumda yerel")
         log("       parcalama yeterli degil; yurt disinda kendi sunucun")
         log("       uzerinden tunel kurmak gerekir.")
+        step("error", "Hiçbir yöntem bu bağlantıda işe yaramadı. Engel adres "
+                      "bazlı olabilir; bunun için VPN gerekir")
     return winner
 
 
 def verify(cfg, log=print):
-    """Secili strateji ile uc alan adini birden dogrular."""
+    """Secili strateji ile butun test adreslerini dogrular."""
     resolver = DohResolver(cfg.doh_servers, log=(lambda *a: None))
     ok_count = 0
     for host in TEST_HOSTS:
         try:
             ip = resolver.resolve(host)[0]
         except Exception as exc:
-            log("  %-22s DNS hatasi: %s" % (host, exc))
+            log("  %-26s DNS hatasi: %s" % (host, exc))
             continue
         res = tls_handshake(host, ip, cfg.strategy, cfg.connect_timeout, cfg.frag_delay_ms)
-        log("  %-22s %-9s %s" % (host, "BASARILI" if res.ok else "basarisiz", res.detail))
+        log("  %-26s %-9s %s" % (host, "BASARILI" if res.ok else "basarisiz", res.detail))
         ok_count += bool(res.ok)
     return ok_count, len(TEST_HOSTS)

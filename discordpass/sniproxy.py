@@ -1,10 +1,10 @@
 """Saydam SNI yonlendiricisi (443 ve 80).
 
-hosts dosyasi Discord alan adlarini 127.0.0.1'e yonlendirdiginde baglantilar
+hosts dosyasi Discord alan adlarini yerel makineye yonlendirdiginde baglantilar
 buraya duser. Uygulama tarafinda hicbir ayar gerekmez; bu yuzden Chromium'un
-disinda kalan katmanlar da (Discord'un modul indirmesini yapan Node.js kodu,
-native istekler) yakalanir. Masaustu Discord'un guncelleme ekraninda takilip
-kalmasinin sebebi tam olarak buydu.
+disinda kalan katmanlar da (Discord'un kendi guncelleyicisi, modul indirmesi,
+native istekler) yakalanir. Guncelleyici 1.0.9273'ten beri ne --proxy-server
+bayragina ne de HTTP_PROXY degiskenlerine bakiyor; onu yonlendirmenin yolu bu.
 
 TLS burada SONLANDIRILMAZ. Biz yalnizca ClientHello'yu okuyup SNI'yi
 ogreniyor, gercek sunucuya baglanip baytlari parcalayarak aktariyoruz.
@@ -14,202 +14,67 @@ gercek sunucuya karsi yapilir - araya girmiyoruz.
 
 from __future__ import annotations
 
-import socket
-import struct
-import threading
-
 from . import tlsutil
-from .proxy import BUF, PortBusy, Stats, recv_exact, write_fragmented
+from .relay import HELLO_WAIT, Listener, PortBusy, read_first_flight
+
+# 127.0.0.1:443 baska bir programda (IIS, VMware, yerel gelistirme sunucusu)
+# olabilir. 127.0.0.0/8'in tamami yerel makinedir; digerine geceriz.
+LOOPBACKS = ("127.0.0.1", "127.13.37.1", "127.13.37.2")
 
 
-class SniProxy:
+class SniProxy(Listener):
     """Tek bir port (443 ya da 80) icin saydam yonlendirici."""
 
-    def __init__(self, cfg, resolver, port=443, stats=None, log=print):
-        self.cfg = cfg
-        self.resolver = resolver
+    def __init__(self, cfg, resolver, port=443, host="127.0.0.1",
+                 stats=None, log=print):
+        super().__init__(cfg, resolver, stats=stats, log=log)
+        self.host = host
         self.port = port
-        self.log = log
-        self.stats = stats or Stats()
-        self._sock = None
-        self._stop = threading.Event()
 
     def bind(self):
-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        return self._bind(self.host, self.port,
+                          "Bu portu baska bir program kullaniyor olabilir.")
+
+    @classmethod
+    def bind_any(cls, cfg, resolver, port=443, **kw):
+        """Bos bir yerel adres bulup dinlemeye baslar."""
+        for host in LOOPBACKS:
+            srv = cls(cfg, resolver, port=port, host=host, **kw)
             try:
-                srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            except OSError:
-                pass
-        try:
-            srv.bind(("127.0.0.1", self.port))
-        except OSError as exc:
-            srv.close()
-            raise PortBusy(
-                "127.0.0.1:%d acilamadi (%s).\n"
-                "Bu portu baska bir program kullaniyor olabilir."
-                % (self.port, exc)) from exc
-        srv.listen(128)
-        srv.settimeout(0.5)
-        self._sock = srv
-        return srv
-
-    def serve_forever(self):
-        srv = self._sock or self.bind()
-        self.log("Saydam dinleyici -> 127.0.0.1:%d" % self.port)
-        try:
-            while not self._stop.is_set():
-                try:
-                    conn, _addr = srv.accept()
-                except socket.timeout:
-                    continue
-                except OSError:
-                    break
-                threading.Thread(target=self._safe_handle, args=(conn,),
-                                 daemon=True).start()
-        finally:
-            try:
-                srv.close()
-            except OSError:
-                pass
-
-    def stop(self):
-        self._stop.set()
-        if self._sock is not None:
-            try:
-                self._sock.close()
-            except OSError:
-                pass
-
-    # ------------------------------------------------------------------ akis
-
-    def _safe_handle(self, conn):
-        with self.stats.lock:
-            self.stats.total += 1
-            self.stats.active += 1
-        upstream = None
-        try:
-            upstream = self._handle(conn)
-        except Exception as exc:
-            if self.cfg.verbose:
-                self.log("  ! %s" % exc)
-        finally:
-            with self.stats.lock:
-                self.stats.active -= 1
-            for s in (conn, upstream):
-                if s is not None:
-                    try:
-                        s.close()
-                    except OSError:
-                        pass
+                srv.bind()
+                return srv
+            except PortBusy as exc:
+                busy = exc
+        raise busy
 
     def _handle(self, conn):
-        conn.settimeout(30)
-        if self.port == 80:
-            first, host = self._read_http(conn)
-        else:
-            first, host = self._read_client_hello(conn)
+        conn.settimeout(HELLO_WAIT)
+        first = read_first_flight(conn, self.port)
+        host = (self._http_host(first) if self.port == 80
+                else self._sni_host(first))
         if not host:
-            return None
-
+            return
         if not self.cfg.matches(host):
             # hosts dosyasina yalnizca Discord alan adlarini yaziyoruz;
             # buraya baska bir sey duserse aktarmayi reddediyoruz.
             self.log("  x %s kapsam disi, reddedildi" % host)
-            return None
+            return
+        self._tunnel(conn, host, self.port, first)
 
-        try:
-            upstream = self._connect(host)
-        except Exception as exc:
-            with self.stats.lock:
-                self.stats.failed += 1
-            self.log("  x %s baglanamadi: %s" % (host, exc))
-            return None
-
-        with self.stats.lock:
-            self.stats.tunneled += 1
-        self.log("  ~ %s:%d" % (host, self.port))
-
-        if self.port == 80:
-            chunks = tlsutil.split_http_host(first)
-        else:
-            chunks = tlsutil.build_chunks(first, self.cfg.strategy)
-        if self.cfg.verbose and len(chunks) > 1:
-            self.log("    %d parca %s" % (len(chunks), [len(c) for c in chunks][:8]))
-        write_fragmented(upstream, chunks, self.cfg.frag_delay_ms)
-
-        self._pump(conn, upstream)
-        return upstream
-
-    def _read_client_hello(self, conn):
-        """Tam TLS record'unu okur ve SNI'yi cikarir."""
-        head = recv_exact(conn, 5)
-        if head[0] != 0x16:
-            return head, None
-        length = struct.unpack(">H", head[3:5])[0]
-        if not 0 < length <= 16384:
-            return head, None
-        body = recv_exact(conn, length)
-        hello = head + body
+    @staticmethod
+    def _sni_host(hello):
         sni = tlsutil.find_sni(hello)
         if not sni:
-            return hello, None
+            return None
         off, ln = sni
-        return hello, hello[off:off + ln].decode("ascii", "replace")
+        return hello[off:off + ln].decode("ascii", "replace")
 
-    def _read_http(self, conn):
-        """Duz HTTP isteginin basliklarini okur ve Host degerini cikarir."""
-        buf = b""
-        while b"\r\n\r\n" not in buf and len(buf) < 65536:
-            chunk = conn.recv(BUF)
-            if not chunk:
-                break
-            buf += chunk
-        lower = buf.lower()
-        idx = lower.find(b"\r\nhost:")
+    @staticmethod
+    def _http_host(request):
+        idx = request.lower().find(b"\r\nhost:")
         if idx < 0:
-            return buf, None
+            return None
         start = idx + len(b"\r\nhost:")
-        end = lower.find(b"\r\n", start)
-        host = buf[start:end].strip().decode("ascii", "replace")
-        return buf, host.rsplit(":", 1)[0] if host.count(":") == 1 else host
-
-    def _connect(self, host):
-        addrs = self.resolver.resolve_shuffled(host)
-        last = None
-        for addr in addrs:
-            try:
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.settimeout(self.cfg.connect_timeout)
-                s.connect((addr, self.port))
-                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                s.settimeout(60)
-                return s
-            except OSError as exc:
-                last = exc
-        raise last or OSError("adres bulunamadi")
-
-    def _pump(self, a, b):
-        done = threading.Event()
-
-        def copy(src, dst):
-            try:
-                while not done.is_set():
-                    data = src.recv(BUF)
-                    if not data:
-                        break
-                    dst.sendall(data)
-            except OSError:
-                pass
-            finally:
-                done.set()
-                for s in (src, dst):
-                    try:
-                        s.shutdown(socket.SHUT_RDWR)
-                    except OSError:
-                        pass
-
-        t = threading.Thread(target=copy, args=(b, a), daemon=True)
-        t.start()
-        copy(a, b)
-        t.join(timeout=5)
+        end = request.find(b"\r\n", start)
+        host = request[start:end].strip().decode("ascii", "replace")
+        return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
