@@ -26,7 +26,7 @@ from .session import (BROWSER, DESKTOP, PING_EVERY, PING_HOST, PING_KEEP, Sessio
                       SessionError)
 from .widgets import (ACCENT, AMBER, BG, ERROR, FAINT, GREEN, MUTED, SIDE, SURFACE,
                       TEXT, Banner, Button, Card, Graph, NavItem, Route, ScrollText,
-                      Segmented, Targets, Theme, icon_png, mix)
+                      Segmented, Targets, Theme, app_icon_png, mix)
 
 IDLE, BUSY, ON = "kapali", "mesgul", "acik"
 
@@ -110,9 +110,8 @@ class App:
         root.geometry("%dx%d" % (width, height))
         root.minsize(min(px(860), width), min(px(610), height))
         root.protocol("WM_DELETE_WINDOW", self.on_close)
-        self._icons = [tk.PhotoImage(data=icon_png("split", n, "#ffffff", ACCENT,
-                                                   radius=n * 0.26))
-                       for n in (64, 32, 16)]
+        self._icons = [tk.PhotoImage(data=app_icon_png(n))
+                       for n in (64, 48, 40, 32, 24, 20, 16)]
         root.iconphoto(True, *self._icons)
 
         self._build_side()
@@ -132,7 +131,7 @@ class App:
 
         head = tk.Frame(side, bg=SIDE)
         head.pack(fill="x", padx=px(20), pady=(px(22), px(24)))
-        tk.Label(head, image=t.icon("split", 28, "#ffffff", ACCENT, SIDE, 8),
+        tk.Label(head, image=t.icon("logo", 28, "#ffffff", ACCENT, SIDE, 8),
                  bg=SIDE, bd=0).pack(side="left")
         tk.Label(head, text="discordpass", font=t.strong, fg=TEXT,
                  bg=SIDE).pack(side="left", padx=(px(8), 0))

@@ -61,7 +61,7 @@ jobs:
       - name: Derleme
         run: |
           python -m pip install pyinstaller==6.22.3
-          python -m PyInstaller --noconsole --onefile --name discordpass discordpass_app.py
+          python -m PyInstaller --noconsole --onefile --icon simge.ico --name discordpass discordpass_app.py
           Copy-Item KULLANIM.txt dist
           Get-FileHash dist/discordpass.exe
       - uses: actions/upload-artifact@v7

@@ -114,6 +114,33 @@ class Bitmap:
         for (x, y), a in cover.items():
             self.blend(x, y, rgb, a * alpha)
 
+    def polygon(self, points, color):
+        """Ici dolu cokgen. Her piksel satiri sekiz ince seritte taranir."""
+        rgb, strips = _rgb(color), 8
+        edges = list(zip(points, points[1:] + points[:1]))
+        top, bottom = min(y for _, y in points), max(y for _, y in points)
+        for y in range(int(top), min(self.h, math.ceil(bottom))):
+            cover = [0.0] * (self.w + 1)
+            for strip in range(strips):
+                at = y + (strip + 0.5) / strips
+                cuts = sorted(x1 + (at - y1) * (x2 - x1) / (y2 - y1)
+                              for (x1, y1), (x2, y2) in edges if (y1 <= at) != (y2 <= at))
+                for a, b in zip(cuts[::2], cuts[1::2]):
+                    for x in range(max(0, int(a)), min(self.w, math.ceil(b))):
+                        cover[x] += (min(b, x + 1) - max(a, x)) / strips
+            for x, a in enumerate(cover):
+                self.blend(x, y, rgb, min(1.0, a))
+
+    def diagonal(self, *colors):
+        """Sol ustten sag alta renk gecisi; butun tuvali boyar."""
+        steps, parts = self.w + self.h, len(colors) - 1
+        ramp = bytearray()
+        for i in range(steps):
+            t = i / steps * parts
+            k = int(t)
+            ramp += bytes(_rgb(mix(colors[k], colors[k + 1], t - k)))
+        self.rows = [ramp[3 * y:3 * (y + self.w)] for y in range(self.h)]
+
     def fill_below(self, points, color):
         """Cizginin altini tuvalin dibine kadar doldurur."""
         tops, start = [], int(points[0][0])
@@ -140,8 +167,8 @@ class Bitmap:
     def png(self):
         return _png(self.w, self.rows)
 
-    def cutout_png(self, r):
-        """Yuvarlatilan koselerin disi saydam."""
+    def cutout(self, r):
+        """RGBA satirlari; yuvarlatilan koselerin disi saydam."""
         rows = []
         for y, row in enumerate(self.rows):
             out = bytearray()
@@ -149,7 +176,7 @@ class Bitmap:
                 out += row[3 * x:3 * x + 3]
                 out.append(round(255 * _rounded(x, y, self.w, self.h, r)))
             rows.append(out)
-        return _png(self.w, rows, alpha=True)
+        return rows
 
 
 def rounded_png(w, h, r, fill, bg, border=None, border_width=1):
@@ -196,22 +223,70 @@ ICONS = {
                ([(8.5, 7.5)], 2.2), ([(8.5, 16.5)], 2.2)),
     "chat": (([(5, 6), (19, 6), (19, 15), (12, 15), (8, 19), (8, 15), (5, 15), (5, 6)], 2),
              ([(9, 10.5)], 2.4), ([(12, 10.5)], 2.4), ([(15, 10.5)], 2.4)),
-    # programin isareti: ortasindan bolunup kaydirilmis bir cubuk
-    "split": (([(6.5, 9), (11, 9)], 4.6), ([(13, 15), (17.5, 15)], 4.6)),
 }
 
+# Programin isareti: ileri ok biciminde bolunmus bir konusma balonu.
+# 256x256 izgarada koseler: (x, y, yuvarlaklik)
+LOGO = (((44, 60, 30), (123, 60, 7), (149, 116, 8), (123, 172, 7), (108, 172, 5),
+         (74, 209, 8), (74, 172, 0), (44, 172, 30)),
+        ((147, 60, 7), (212, 60, 30), (212, 172, 30), (147, 172, 7), (173, 116, 8)))
+LOGO_COLORS = ("#ff4766", ACCENT, "#980c2d")
 
-def icon_png(name, size, color, fill, bg=None, radius=0):
+
+def _soften(corners):
+    """Koseleri egriye cevirip duz bir nokta listesi verir."""
+    points = []
+    for i, (x, y, r) in enumerate(corners):
+        ends = []
+        for nx, ny, _ in (corners[i - 1], corners[(i + 1) % len(corners)]):
+            t = r / math.hypot(nx - x, ny - y)
+            ends.append((x + (nx - x) * t, y + (ny - y) * t))
+        (ax, ay), (bx, by) = ends
+        for step in range(13 if r else 1):
+            t = step / 12
+            # agirlikli egri: dik koselerde tam ceyrek daire
+            a, m, b = (1 - t) ** 2, math.sqrt(2) * t * (1 - t), t * t
+            points.append(((a * ax + m * x + b * bx) / (a + m + b),
+                           (a * ay + m * y + b * by) / (a + m + b)) if r else (x, y))
+    return points
+
+
+def _draw_logo(art, size, color, zoom):
+    # Balonun kenarlari tam piksele otursun, yarik kucuk boyda da kapanmasin.
+    left = round(size * (1 - zoom * 168 / 256) / 2)
+    k = (size - 2 * left) / 168
+    top = round(size / 2 - 68 * k)
+    push = max(0, 2 - 24 * k)
+    for corners, shift in zip(LOGO, (-push, 0)):
+        art.polygon([(left + (x - 44) * k + (shift if 100 < x < 160 else 0),
+                      top + (y - 60) * k) for x, y in _soften(corners)], color)
+
+
+def app_icon(size):
+    """Programin simgesi, RGBA satirlari olarak."""
+    art = Bitmap(size, size, ACCENT)
+    art.diagonal(*LOGO_COLORS)
+    _draw_logo(art, size, "#ffffff", 1.14 if size <= 24 else 1.06)
+    return art.cutout(size * 0.24)
+
+
+def app_icon_png(size):
+    return _png(size, app_icon(size), alpha=True)
+
+
+def icon_png(name, size, color, fill, bg, radius=0):
     """fill zeminli karenin ortasinda bir simge."""
-    k = size / 24
-    if radius:                      # rozet: simge kareden biraz kucuk
-        k *= 0.72 if name != "split" else 1
-    off = (size - 24 * k) / 2
     art = Bitmap(size, size, fill)
-    for points, width in ICONS[name]:
-        art.line([(off + x * k, off + y * k) for x, y in points], width * k, color)
-    if radius and bg is None:
-        return art.cutout_png(radius)
+    if name == "logo":
+        if fill == ACCENT:
+            art.diagonal(*LOGO_COLORS)
+        _draw_logo(art, size, color,
+                   0.86 if radius * 2 >= size else 1.06)    # dairenin kosesi yok
+    else:
+        k = size / 24 * (0.72 if radius else 1)     # rozet: simge kareden biraz kucuk
+        off = (size - 24 * k) / 2
+        for points, width in ICONS[name]:
+            art.line([(off + x * k, off + y * k) for x, y in points], width * k, color)
     if radius:
         art.round_corners(radius, bg)
     return art.png()
@@ -558,12 +633,12 @@ class Route(tk.Canvas):
             for x in range(start + px(4) + shift, end - px(3), step):
                 self.create_image(x, y, image=dot)
         for x, icon, name, note in zip(
-                spots, ("pc", "split", "server"),
+                spots, ("pc", "logo", "server"),
                 ("Bilgisayarın", "discordpass", "Discord"),
                 ("", "Şifreli DNS + paket bölme", self.server)):
             on = self.live or icon == "pc"
             image = t.icon(icon, 40, "#ffffff" if on else MUTED,
-                           ACCENT if self.live and icon == "split" else RAISED_HI if on
+                           ACCENT if self.live and icon == "logo" else RAISED_HI if on
                            else RAISED, bg, 20)
             self._keep.append(image)
             self.create_image(x, y, image=image)

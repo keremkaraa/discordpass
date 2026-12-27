@@ -1,3 +1,5 @@
+<img src="docs/simge.png" width="96" align="right" alt="">
+
 # discordpass
 
 Türkiye'de engellenen Discord'a erişmek için yazılmış küçük bir Windows programı.
@@ -233,8 +235,11 @@ Kendi exe'ni derlemek için:
 
 ```bash
 pip install pyinstaller
-python -m PyInstaller --noconsole --onefile --name discordpass discordpass_app.py
+python -m PyInstaller --noconsole --onefile --icon simge.ico --name discordpass discordpass_app.py
 ```
+
+Simgenin çizimi `widgets.py` içindeki `LOGO` köşelerinden gelir. Değiştirirsen
+`python araclar/simge_yap.py` ile `simge.ico` dosyasını yeniden üret.
 
 ---
 
@@ -388,6 +393,7 @@ discordpass/
   __main__.py    komut satırı arayüzü
 tests/               motor, oturum ve güncelleyici testleri (sahte sunuculara karşı)
 discordpass_app.py   exe giriş noktası
+simge.ico            exe simgesi (araclar/simge_yap.py üretir)
 ```
 
 </details>
