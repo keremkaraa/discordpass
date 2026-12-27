@@ -48,6 +48,13 @@ TARAYICI  (onay gerekmez)
   profilinde acar. Gunluk tarayicin ve acik oturumlarin etkilenmez.
 
 
+GUNCELLEME
+----------
+Yeni surum cikinca sol altta "Yeni guncelleme var" yazar. "Guncelle"ye
+bas; program yeni surumu indirir ve kendini yeniden acar. Bagliysan
+baglanti kisa sure kesilir, sonra kendiliginden geri gelir.
+
+
 ONEMLI
 ------
 * Discord'u kendi kisayolundan degil, bu programdan ac.

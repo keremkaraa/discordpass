@@ -11,14 +11,16 @@ kuyruga birakir, _drain onlari ana is parcaciginda isler.
 from __future__ import annotations
 
 import ctypes
+import os
 import queue
 import re
 import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 
-from . import __version__, guard, hostsfile, launcher, probe
+from . import __version__, guard, hostsfile, launcher, probe, updater
 from .config import Config
 from .session import (BROWSER, DESKTOP, PING_EVERY, PING_HOST, PING_KEEP, Session,
                       SessionError)
@@ -27,6 +29,9 @@ from .widgets import (ACCENT, AMBER, BG, ERROR, FAINT, GREEN, MUTED, SIDE, SURFA
                       Segmented, Targets, Theme, icon_png, mix)
 
 IDLE, BUSY, ON = "kapali", "mesgul", "acik"
+
+UPDATE_EVERY = 6 * 3600     # saniye
+UPDATE_RETRY = 10 * 60      # denetim basarisiz olduysa
 
 MODES = ((DESKTOP, "Masaüstü uygulaması"), (BROWSER, "Tarayıcı"))
 PAGES = (("home", "home", "Ana sayfa"), ("test", "pulse", "Bağlantı testi"),
@@ -54,7 +59,7 @@ def _ping_stats(pings):
 
 
 class App:
-    def __init__(self, root):
+    def __init__(self, root, updated=False, reconnect=False):
         self.root = root
         self.cfg = Config.load()
         self.q = queue.Queue()
@@ -67,6 +72,9 @@ class App:
         self.notice = None              # (metin, dugme yazisi, eylem)
         self._mentioned = set()
         self._tested = False
+        self.update = None              # yeni surum (updater.Release)
+        self.update_note = ""           # indirme durumu ya da hata
+        self.updating = False
         self.mode = self.cfg.mode
         if self.mode not in (DESKTOP, BROWSER):
             self.mode = DESKTOP if launcher.find_discord() else BROWSER
@@ -79,11 +87,16 @@ class App:
             self.notice = ("Önceki oturumdan kalan yönlendirme duruyor. Program "
                            "kapalıyken Discord'un açılmasını engeller.",
                            "Temizle", self.clean_hosts)
-        self.log("Hazır")
+        self.log("Program %s sürümüne güncellendi" % __version__ if updated
+                 else "Hazır", "ok" if updated else "info")
         self.show("home")
         self._render()
         self._drain()
         self._pulse(0)
+        for job in (updater.clean_up, self._watch_releases):
+            threading.Thread(target=job, daemon=True).start()
+        if reconnect:
+            root.after(300, self.connect)
 
     # ------------------------------------------------------------- yerlesim
 
@@ -138,6 +151,19 @@ class App:
         self.side_state.pack(side="left", padx=(px(6), 0))
         tk.Label(foot, text=__version__, font=t.small, fg=MUTED,
                  bg=SIDE).pack(side="right")
+
+        # ---- yeni surum bildirimi (yalnizca gerektiginde)
+        self.update_card = Card(side, t, fill=mix(SIDE, ACCENT, 0.18), padx=14, pady=14)
+        inner = self.update_card.inner
+        tk.Label(inner, text="Yeni güncelleme var", font=t.strong, fg=TEXT,
+                 bg=inner["bg"], bd=0, padx=0, anchor="w").pack(fill="x")
+        self.update_lbl = tk.Label(inner, font=t.small, fg=MUTED, bg=inner["bg"],
+                                   bd=0, padx=0, anchor="w", justify="left",
+                                   width=1, wraplength=px(144))
+        self.update_lbl.pack(fill="x", pady=(px(4), px(12)))
+        self.update_btn = Button(inner, t, "Güncelle", self.start_update,
+                                 kind="primary", height=36)
+        self.update_btn.pack(fill="x")
 
     def _build_home(self, page):
         t, px = self.theme, self.theme.px
@@ -300,10 +326,24 @@ class App:
             self.notice_card.pack_forget()
             self.notice_slot.config(height=1)       # bos cerceve kendini toplamiyor
 
+        self._render_update()
         self.route.live, self.route.moving = on, self.state == BUSY
         self.route.server = PING_HOST if on else ""
         self.route.draw(0)
         self._live()
+
+    def _render_update(self):
+        if self.update is None:
+            return
+        text = self.update_note or "Sürüm %s" % self.update.version
+        if not self.update_note and self.state == ON and updater.can_install(self.update):
+            text += ". Güncellerken bağlantı kısa süre kesilir."
+        self.update_lbl.config(text=text)
+        self.update_btn.set("Güncelle" if updater.can_install(self.update)
+                            else "İndirme sayfası")
+        self.update_btn.enable(not self.updating and self.state != BUSY)
+        self.update_card.pack(side="bottom", fill="x", padx=self.theme.px(12),
+                              pady=(0, self.theme.px(16)))
 
     def _live(self):
         """Hedefler ve gecikme: baglantinin o anki olculeri."""
@@ -406,6 +446,17 @@ class App:
                 self._clear_steps()
             elif kind == "step":
                 self._add_step(*value)
+            elif kind == "update":
+                if not self.updating:
+                    self.update, self.update_note, changed = value, "", True
+            elif kind == "update_note":
+                self.updating, self.update_note = value
+                changed = True
+            elif kind == "downloaded":
+                self._install(value)
+            elif kind == "quit":
+                self.root.destroy()
+                return
             elif kind == "notice":
                 self.notice, changed = value, True
             elif kind == "state":
@@ -429,7 +480,7 @@ class App:
         def run():
             try:
                 self.q.put(("state", (job(), "")))
-            except SessionError as exc:
+            except (SessionError, updater.UpdateError) as exc:
                 self.log(exc, "error")
                 self.q.put(("state", (IDLE, str(exc).splitlines()[0])))
             except Exception as exc:
@@ -531,6 +582,63 @@ class App:
             return IDLE
         self._work("Temizleniyor", "Yönetici onayı bekleniyor", job)
 
+    # ---------------------------------------------------------- guncelleme
+
+    def _watch_releases(self):
+        """Is parcacigi: acilista ve belirli araliklarla yeni surume bakar."""
+        known, failed = __version__, False
+        while True:
+            try:
+                found = updater.check(known)
+            except Exception as exc:        # internet yok, GitHub yanit vermedi...
+                if not failed:
+                    self.log("Yeni sürüm denetlenemedi (%s)" % exc)
+                failed = True
+            else:
+                failed = False
+                if found:
+                    known = found.version
+                    self.log("Yeni sürüm var: %s" % known, "ok")
+                    self.q.put(("update", found))
+            time.sleep(UPDATE_RETRY if failed else UPDATE_EVERY)
+
+    def start_update(self):
+        release = self.update
+        if not updater.can_install(release):
+            webbrowser.open(updater.PAGE)
+            return
+        self.updating, self.update_note = True, "İndiriliyor"
+        self._render_update()
+
+        def run():
+            try:
+                path = updater.download(release, lambda percent: self.q.put(
+                    ("update_note", (True, "İndiriliyor: %%%d" % percent))))
+            except updater.UpdateError as exc:
+                self.log(exc, "error")
+                self.q.put(("update_note", (False, str(exc))))
+            else:
+                self.q.put(("downloaded", path))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _install(self, path):
+        """Baglantiyi kapatip yeni surume gecer; bagliysa yeni surum baglanir."""
+        if self.state == BUSY:
+            self.root.after(200, self._install, path)
+            return
+        reconnect = self.state == ON
+
+        def job():
+            self._stop()
+            try:
+                updater.install(path, reconnect)
+            except updater.UpdateError as exc:
+                self.q.put(("update_note", (False, str(exc))))
+                raise
+            self.q.put(("quit", None))
+            return BUSY
+        self._work("Güncelleniyor", "Program birazdan yeniden açılacak", job)
+
     def on_close(self):
         self.closing = True
         if self.state == IDLE:
@@ -586,6 +694,13 @@ def main(argv=None):
         return guard.run(argv[1:])
     if argv[:1] == [guard.CLEAN_FLAG]:
         return guard.run_clean()
+    # Bekci ve guncellenen program bu surecten uzun yasar. Bu degisken olmadan
+    # PyInstaller onlara bizim gecici klasorumuzu kullandirir, o da biz
+    # kapaninca silinir.
+    os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    updated = argv[:1] == [updater.FLAG]
+    if updated:
+        updater.wait_for_exit(int(argv[1]), guard.alive)
     if _focus_existing():
         return 0
     try:
@@ -595,7 +710,7 @@ def main(argv=None):
         pass
     root = tk.Tk()
     root.withdraw()
-    App(root)
+    App(root, updated=updated, reconnect=updated and "baglan" in argv[2:])
     _dark_title_bar(root)
     root.deiconify()
     root.mainloop()

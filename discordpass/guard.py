@@ -45,7 +45,7 @@ class GuardError(Exception):
 
 # ------------------------------------------------------------ yetkili taraf
 
-def _alive(pid):
+def alive(pid):
     """Surec yasiyor mu?
 
     OpenProcess yerine listeye bakiyoruz: onay baska bir yonetici hesabiyla
@@ -75,7 +75,7 @@ def run(argv):
         time.sleep(0.3)
         if not hostsfile.status()[0]:
             return EXIT_REVERTED
-        while os.path.exists(flag) and _alive(pid):
+        while os.path.exists(flag) and alive(pid):
             time.sleep(0.4)
     finally:
         try:

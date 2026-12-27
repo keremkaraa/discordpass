@@ -57,6 +57,17 @@ Ana sayfada bağlıyken şunları görürsün:
 - **Bağlantı durumu:** Güncelleyici, uygulama, mesajlaşma ve sesli sohbetten
   hangilerinin bağlandığı.
 
+### Güncelleme
+
+Program açılışta ve altı saatte bir GitHub'daki son sürüme bakar. Yenisi varsa
+sol altta **Yeni güncelleme var** yazar. **Güncelle**'ye basınca yeni sürüm iner,
+doğrulanır ve program kendini yenileyip yeniden açılır. Bağlıysan bağlantı kısa
+süre kesilir ve yeni sürüm kendiliğinden yeniden bağlanır; masaüstü modunda
+yönetici onayı bir kez daha sorulur.
+
+Sen basmadan hiçbir şey inmez ya da değişmez. Bu özellik 1.2.0 ile geldi; daha
+eski sürümden geçmek için yeni exe'yi bir kez elle indirmen gerekir.
+
 ### Bağlantı testi
 
 Sağlayıcını ya da ağını değiştirdiysen soldaki **Bağlantı testi** sayfasından
@@ -150,7 +161,7 @@ VPN ya da yurt dışında kendi sunucun üzerinden tünel gerekir.
 
 **Masaüstü Discord "Update failed" ekranında takılıyor**
 Discord'u kendi kısayolundan değil, programdan **Masaüstü uygulaması** moduyla
-aç. Sürümün 1.1.0'dan eskiyse güncelle: eski sürüm Discord'un yeni indirme
+aç. Sürümün 1.2.0'dan eskiyse güncelle: eski sürüm Discord'un yeni indirme
 sunucusunu tanımıyordu.
 
 **Sesli sohbet bağlanmıyor**
@@ -168,7 +179,13 @@ yeniden bağlan.
 **Discord'a hiç erişemiyorum**
 Bilgisayar bağlantı açıkken aniden kapandıysa `hosts` kayıtları kalmış olabilir.
 Programı aç; kalan kayıt varsa üstte bir uyarı çıkar, **Temizle**'ye bas. Komut
-satırından: `discordpass hosts --kaldir`
+satırından: `python -m discordpass hosts --kaldir`
+
+**Güncelleme kurulamıyor**
+Program, yazma izni olmayan bir klasörde (örneğin `Program Files`) duruyorsa
+kendini değiştiremez. Başka bir klasöre taşı ya da yeni sürümü
+[indirme sayfasından](https://github.com/keremkaraa/discordpass/releases/latest)
+al. Kurulum yarıda kalırsa eski sürüm yerinde kalır.
 
 **Antivirüs uyarı veriyor**
 Tek dosya hâlinde paketlenmiş Python programlarında yaygın bir yanlış alarm.
@@ -296,6 +313,23 @@ kayıtları geride bırakabilir; bir sonraki açılışta program bunu görüp t
 hosts'un yedeği `hosts.discordpass-yedek` olarak alınır, yazılanlar iki işaret
 satırı arasında tutulur ve dosyanın geri kalanına baytı baytına dokunulmaz.
 
+### Güncelleme ve sürüm yayınlama
+
+`updater.py` GitHub'ın `releases/latest` yanıtını okur. Yeni exe yalnızca bu
+deponun indirme adresinden alınır ve GitHub'ın bildirdiği SHA-256 özetiyle
+tutmazsa kurulmaz. Çalışan exe `discordpass.exe.eski` adına alınır, yenisi yerine
+konup başlatılır; açılamazsa eskisi geri gelir. Exe imzalı olmadığı için güven,
+bu GitHub hesabının güvenliği kadardır.
+
+Programların görebileceği bir güncelleme yayınlamak için:
+
+1. `discordpass/__init__.py` içindeki `__version__` değerini artır, exe'yi derle.
+2. GitHub'da aynı numarayla etiketlenmiş (örneğin `v1.3.0`) bir yayın oluştur.
+3. Yayına exe'yi **`discordpass.exe`** adıyla ekle.
+
+Taslak ve ön sürüm (pre-release) olarak işaretlenen yayınlar kullanıcılara
+gösterilmez. Depo herkese açık olmalıdır.
+
 ### Dosya yapısı
 
 ```
@@ -311,10 +345,11 @@ discordpass/
   launcher.py    Discord/tarayıcı başlatma, PAC üretimi
   session.py     bir bağlantının bütün adımları, gecikme ölçümü
   probe.py       test ve otomatik yöntem seçimi
+  updater.py     yeni sürüm denetimi ve programın kendini güncellemesi
   widgets.py     arayüzün çizimi ve bileşenleri
   gui.py         arayüzün akışı
   __main__.py    komut satırı arayüzü
-tests/               motorun ve oturumun testleri (sahte bir DPI'a karşı)
+tests/               motor, oturum ve güncelleyici testleri (sahte sunuculara karşı)
 discordpass_app.py   exe giriş noktası
 ```
 
