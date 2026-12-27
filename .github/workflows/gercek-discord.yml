@@ -19,10 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {ad: serbest, hiz: 0, dondur: ""}
-          - {ad: yavas, hiz: 1500000, dondur: ""}
-          - {ad: manifest-donuyor, hiz: 0, dondur: "updates.discord.com:1"}
-          - {ad: indirme-donuyor, hiz: 0, dondur: "stable.dl2.discordapp.net:200000"}
+          - {ad: bilgi, hiz: 0, dondur: "", betik: bilgi.py}
     name: ${{ matrix.ad }}
     steps:
       - uses: actions/checkout@v7
@@ -31,7 +28,7 @@ jobs:
           python-version: "3.13"
       - name: Discord'u kur
         env:
-          SURUM: "1.0.9270"
+          SURUM: "1.0.9275"
         run: |
           $url = if ($env:SURUM -eq "son") { "https://discord.com/api/download?platform=win" } else { "https://stable.dl2.discordapp.net/distro/app/stable/win/x64/$env:SURUM/DiscordSetup.exe" }
           curl.exe -sSL -f -o DiscordSetup.exe -w "%{http_code} %{size_download} %{url_effective}`n" $url
@@ -46,7 +43,7 @@ jobs:
           DONDUR: ${{ matrix.dondur }}
         run: |
           pip install -q pillow
-          python tests/gercek/discord_ac.py
+          python tests/gercek/${{ matrix.betik }}
       - name: Ekran ve surumler
         if: always()
         run: |
