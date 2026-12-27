@@ -79,6 +79,8 @@ CALISMAZSA
   asma araci aciktir. Kapatip yeniden dene.
 * Discord guncellendikten sonra sesli sohbet baglanmazsa
   "Discord'u yeniden baslat" dugmesine bas.
+* Discord "Checking for updates" ekraninda kaliyorsa programin 1.2.1 ya
+  da daha yeni oldugundan emin ol (surum sol altta yazar).
 * Sorun surerse "Kayitlar" sayfasindaki "Kopyala" ile kayitlari al.
 
 

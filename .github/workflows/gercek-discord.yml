@@ -19,10 +19,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {ad: eski-hal, surum: "1.0.9270", sertifika: 1, kopru: 0, sure: 0}
-          - {ad: yalniz-sure, surum: "1.0.9270", sertifika: 1, kopru: 0, sure: 1}
-          - {ad: kopru, surum: "1.0.9270", sertifika: 1, kopru: 1, sure: 1}
-          - {ad: engelsiz-son-surum, surum: "1.0.9275", sertifika: 0, kopru: 1, sure: 1}
+          - {ad: exe, surum: "1.0.9270", bekle: 0}
+          - {ad: exe-temiz-kurulum, surum: "1.0.9275", bekle: 25}
+          - {ad: kopru-sonra-sure, surum: "1.0.9270", bekle: 0}
+          - {ad: kontrol-programsiz, surum: "1.0.9275", bekle: 0}
     name: ${{ matrix.ad }}
     steps:
       - uses: actions/checkout@v7
@@ -32,22 +32,26 @@ jobs:
       - name: Discord'u kur
         env:
           SURUM: ${{ matrix.surum }}
+          BEKLE: ${{ matrix.bekle }}
         run: |
           $url = if ($env:SURUM -eq "son") { "https://discord.com/api/download?platform=win" } else { "https://stable.dl2.discordapp.net/distro/app/stable/win/x64/$env:SURUM/DiscordSetup.exe" }
           curl.exe -sSL -f -o DiscordSetup.exe -w "%{http_code} %{size_download} %{url_effective}`n" $url
           Start-Process .\DiscordSetup.exe -ArgumentList "-s"
           foreach ($i in 1..40) { Start-Sleep 1; if (Get-ChildItem "$env:LOCALAPPDATA\Discord\app-*\Discord.exe" -ErrorAction Ignore) { break } }
-          Start-Sleep 3
+          Start-Sleep (3 + $env:BEKLE)
           Get-ChildItem "$env:LOCALAPPDATA\Discord" | Select-Object Name | Out-String
           taskkill /F /T /IM Discord.exe; taskkill /F /T /IM Update.exe; exit 0
+      - name: Derle
+        if: startsWith(matrix.ad, 'exe')
+        run: |
+          pip install -q pyinstaller==6.22.3
+          python -m PyInstaller --noconsole --onefile --name discordpass discordpass_app.py 2>&1 | Select-Object -Last 1
       - name: Programla ac
         env:
-          SERTIFIKA: ${{ matrix.sertifika }}
-          KOPRU: ${{ matrix.kopru }}
-          SURE: ${{ matrix.sure }}
+          AD: ${{ matrix.ad }}
         run: |
           pip install -q pillow
-          python tests/gercek/discord_ac.py
+          python tests/gercek/discord_exe.py
       - name: Ekran ve surumler
         if: always()
         run: |

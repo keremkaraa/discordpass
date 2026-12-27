@@ -47,7 +47,8 @@ yöntemin işe yaradığını bulup kaydeder. Sonraki açılışlarda bu adım a
 ### 2. Pencereyi açık bırak
 
 Program kapanırsa bağlantı da kesilir. Küçültüp arka planda bırakabilirsin.
-Kapattığında `hosts` dosyasına yazılan satırlar kendiliğinden silinir.
+Kapattığında `hosts` dosyasına yazılan satırlar ve Discord'un güncelleme ayarı
+kendiliğinden geri alınır.
 
 Ana sayfada bağlıyken şunları görürsün:
 
@@ -147,6 +148,10 @@ bilgisayarınla Discord arasında kalıyor ve sertifika doğrulaması gerçek Di
 sunucusuna karşı yapılıyor. Testte dönen sertifikalar `*.discord.com`,
 `*.discordapp.com` ve `*.discord.gg` — yani araya girilmiyor.
 
+Tek istisna Discord'un **güncelleme dosyaları**. Onları program indirir, sunucunun
+sertifikasını doğrular ve bilgisayarının içinden Discord'a verir (nedeni
+[aşağıda](#güncelleme-köprüsü)). Hesabın, mesajların ve sesin bu yoldan geçmez.
+
 Discord dışındaki hiçbir adres bu programdan geçmiyor; `google.com` veya
 `notdiscord.com` gibi adresler doğrudan gidiyor.
 
@@ -159,10 +164,11 @@ Testin denediği yöntemlerin hiçbiri işe yaramadıysa engelleme sende daha de
 uygulanıyor demektir (adres bazlı engelleme). Bu durumda yerel çözüm yetmez;
 VPN ya da yurt dışında kendi sunucun üzerinden tünel gerekir.
 
-**Masaüstü Discord "Update failed" ekranında takılıyor**
-Discord'u kendi kısayolundan değil, programdan **Masaüstü uygulaması** moduyla
-aç. Sürümün 1.2.0'dan eskiyse güncelle: eski sürüm Discord'un yeni indirme
-sunucusunu tanımıyordu.
+**Masaüstü Discord "Checking for updates" ya da "Update failed" ekranında kalıyor**
+Discord'u programdan **Masaüstü uygulaması** moduyla aç. Sürümün 1.2.1'den eskiyse
+güncelle: eski sürümler güncelleyicinin yanıtını okuyan hatlarda bu ekranı
+geçemiyordu. Sürmesi hâlinde **Kayıtlar → Kopyala** ile kayıtları al; Discord'un
+kendi güncelleme günlüğünün son satırları da içinde olur.
 
 **Sesli sohbet bağlanmıyor**
 Discord açıkken güncellendiyse program bunu haber verir. **Discord'u yeniden
@@ -291,7 +297,7 @@ Masaüstü modu **ikisini birlikte** kullanır:
 
 | Trafik | Yol |
 |---|---|
-| Güncelleyici (`updates.discord.com`, `*.dl2.discordapp.net`) | hosts |
+| Güncelleyici (`updates.discord.com`, `*.dl2.discordapp.net`) | güncelleme köprüsü; kurulamazsa hosts |
 | Uygulama, mesajlaşma, görseller | SOCKS5; Discord kendini yeniden başlatırsa hosts |
 | Bölgesel ve ses sunucuları (`gateway-*.discord.gg`, `*.discord.media`) | SOCKS5 |
 
@@ -300,6 +306,30 @@ desteklemediği için tek tek yazılamaz. Ses verisinin kendisi UDP ile gider, a
 ses oturumu TLS üzerinden kurulur; bayrak bu yüzden gerekli. Discord güncellenip
 kendini yeniden başlatırsa bayrağı kaybeder, program da bunu fark edip bir kez
 yeniden başlatmanı önerir.
+
+### Güncelleme köprüsü
+
+Discord'un penceresi TLS 1.3 konuşur, güncelleyicisi ise (`updater.node`) Windows
+11'de bile yalnızca **TLS 1.2**. TLS 1.2'de sunucunun sertifikası, yani
+`discord.com` adı, şifresiz gider. Bazı hatlarda denetim cihazı bu yanıtı okuyup
+bağlantıyı dondurur. İlk isteği bölmek burada işe yaramaz, çünkü ad isteğimizde
+değil yanıttadır. Güncelleyici zaman aşımına da uğramadığı için Discord
+"Checking for updates" ekranında kalır; tarayıcı aynı hatta sorunsuz çalışır.
+
+`bridge.py` bu yüzden yalnızca `127.0.0.1` üzerinde küçük bir sunucu açar.
+Güncelleyicinin isteğini düz HTTP ile alır, gerçek sunucuya **TLS 1.3** ile ve
+sertifikasını doğrulayarak iletir. Paketlerin SHA-256 özetleri listede durur,
+Discord indirdiğini onlarla karşılaştırır.
+
+Bağlıyken Discord'un `%APPDATA%\discord\settings.json` dosyasına iki ayar yazılır,
+bağlantı kesilince silinir:
+
+| Ayar | Ne için |
+|---|---|
+| `NEW_UPDATE_ENDPOINT` | Güncelleyiciye köprünün adresini söyler |
+| `DESKTOP_TTI_UPDATE_CHECK_DEADLINE_MS` | Güncelleme listesi yine de alınamazsa Discord'un beklemeyi bırakıp son kurduğu sürümle açılmasını sağlar |
+
+Program çökerse bu ayarlar kalabilir; bir sonraki açılışta silinir.
 
 ### hosts güvenlik ağı
 
@@ -345,6 +375,8 @@ discordpass/
   relay.py       ortak motor: sunucuya bağlanma, yöntem değiştirme, aktarım
   proxy.py       SOCKS5 sunucusu
   sniproxy.py    443/80 saydam SNI yönlendiricisi
+  bridge.py      güncelleyici için yerel TLS 1.3 köprüsü
+  roots.py       köprünün kullandığı kök sertifikalar
   hostsfile.py   hosts dosyası yönetimi
   guard.py       hosts kayıtlarını yazıp silen yetkili bekçi süreci
   launcher.py    Discord/tarayıcı başlatma, PAC üretimi
