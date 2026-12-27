@@ -251,8 +251,10 @@ def pump(a, b, ready=None):
     seen = [began]
     limit = [IDLE_LIMIT]
     state = [WAITING if ready else SETTLED]
+    over = threading.Event()
 
     def kill():
+        over.set()      # Windows'ta select, burada kapatilan soket icin uyanmaz
         for s in (a, b):
             try:
                 s.shutdown(socket.SHUT_RDWR)
@@ -263,6 +265,8 @@ def pump(a, b, ready=None):
         try:
             while True:
                 if not select.select([src], [], [], POLL)[0]:
+                    if over.is_set():
+                        break
                     if (state[0] is WAITING
                             and time.monotonic() - began > HANDSHAKE_WAIT):
                         state[0] = BROKEN

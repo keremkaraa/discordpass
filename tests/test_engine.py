@@ -206,6 +206,23 @@ class SocksTests(EngineCase):
             self.assertEqual(s.recv(10), b"")
         self.assertLess(time.monotonic() - started, 3)
 
+    def test_frozen_handshake_ends_both_directions(self):
+        """Windows'ta select, bizim kapattigimiz soket icin uyanmaz."""
+        def select(readers, _w, _x, timeout):
+            time.sleep(timeout)
+            return [], [], []
+        ends = [*socket.socketpair(), *socket.socketpair()]
+        for s in ends:
+            self.addCleanup(s.close)
+        result = []
+        with mock.patch.multiple(relay, HANDSHAKE_WAIT=0.2, POLL=0.05,
+                                 select=mock.Mock(select=select)):
+            t = threading.Thread(daemon=True, target=lambda: result.append(
+                relay.pump(ends[0], ends[2], self.fail)))
+            t.start()
+            t.join(3)
+        self.assertEqual(result, [False])
+
     def test_half_close_keeps_the_reply(self):
         def after(conn):
             while conn.recv(100):
