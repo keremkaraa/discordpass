@@ -60,6 +60,76 @@ def find_discord():
     return found
 
 
+def _settings_path(flavor):
+    return os.path.join(os.environ.get("APPDATA", ""), flavor.lower(), "settings.json")
+
+
+def _edit_settings(path, change):
+    """Discord'un ayar dosyasinda change(data) uygular. Yazildiysa True.
+
+    Discord dosyayi acilista okur ve disaridan degistigini gorurse uzerine
+    yazmaz; o yuzden Discord acikken yapilan temizlik de kalicidir.
+    """
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError):
+        return False                # okuyamadigimiz dosyaya dokunmuyoruz
+    if not isinstance(data, dict):
+        return False
+    before = dict(data)
+    change(data)
+    if data == before:
+        return False
+    temporary = path + ".discordpass-yeni"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(temporary, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
+        os.replace(temporary, path)
+    except OSError:
+        return False
+    return True
+
+
+# Discord'un kendi ayarlari. Ilki guncelleyicinin sunucusunu degistirir.
+# Ikincisi acilistaki guncelleme denetimine sure koyar: asilirsa Discord
+# beklemeyi birakip kurulu surumle acilir. Suredeki kusurat, degeri bizim
+# yazdigimizi anlamak icin.
+ENDPOINT = "NEW_UPDATE_ENDPOINT"
+DEADLINE, DEADLINE_MS = "DESKTOP_TTI_UPDATE_CHECK_DEADLINE_MS", 20013
+
+
+def _drop_redirect(data):
+    if re.match(r"http://127\.0\.0\.1:\d+/discordpass/", str(data.get(ENDPOINT))):
+        del data[ENDPOINT]
+    if data.get(DEADLINE) == DEADLINE_MS:
+        del data[DEADLINE]
+
+
+def redirect_updates(flavor, endpoint=None):
+    """Guncelleyiciyi endpoint'e yonlendirir. Discord KAPALIYKEN cagrilmali."""
+    def change(data):
+        _drop_redirect(data)
+        # Baska bir sunucu elle ayarlandiysa ona karismiyoruz; bu bilgisayari
+        # gosteren bir adres ise baska bir aractan kalmistir.
+        local = re.match(r"https?://(127\.|localhost)", str(data.get(ENDPOINT, "http://127.")))
+        if endpoint and local:
+            data[ENDPOINT] = endpoint
+        data.setdefault(DEADLINE, DEADLINE_MS)
+    return _edit_settings(_settings_path(flavor), change)
+
+
+def restore_updates():
+    """redirect_updates'in yazdiklarini butun surumlerden siler."""
+    for flavor in FLAVORS:
+        path = _settings_path(flavor)
+        if os.path.isfile(path):
+            _edit_settings(path, _drop_redirect)
+
+
 def restore_host_update(log=print):
     """Eski surumun kapattigi Discord guncellemesini geri acar.
 
@@ -68,23 +138,31 @@ def restore_host_update(log=print):
     yonlendirildigi icin buna gerek yok; anahtar durdukca Discord eski
     surumunde kalabilir. Yalnizca bizim ekledigimizi (yedekte olmayani) sileriz.
     """
-    path = os.path.join(os.environ.get("APPDATA", ""), "discord", "settings.json")
+    path = _settings_path("discord")
     try:
         with open(path + ".discordpass-yedek", encoding="utf-8") as fh:
             before = json.load(fh)
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
     except (OSError, ValueError):
         return
-    if "SKIP_HOST_UPDATE" in before or "SKIP_HOST_UPDATE" not in data:
-        return
-    del data["SKIP_HOST_UPDATE"]
-    try:
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2)
+    if ("SKIP_HOST_UPDATE" not in before
+            and _edit_settings(path, lambda data: data.pop("SKIP_HOST_UPDATE", None))):
         log("Discord'un otomatik güncellemesi yeniden açıldı")
+
+
+def updater_log(flavor="discord", lines=12):
+    """Discord guncelleyicisinin son satirlari: takilirsa nedeni burada yazar."""
+    path = os.path.join(os.environ.get("APPDATA", ""), flavor.lower(), "logs",
+                        "Discord_updater_rCURRENT.log")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()[-60000:].splitlines()
     except OSError:
-        pass
+        return []
+    keep = [line for line in text
+            if re.search(r"ERROR|WARN|manifest for|complete|Already up", line)]
+    # Kullanici adi kayitlarla birlikte paylasilmasin.
+    return [re.sub(r"(?i)(users\\+)[^\\\"]+", r"\1***", line)[:400]
+            for line in keep[-lines:]]
 
 
 def is_running(flavor):
@@ -127,13 +205,14 @@ def _spawn(args, cwd=None):
                             stderr=subprocess.DEVNULL)
 
 
-def launch(port, flavor=None, log=print):
+def launch(port, flavor=None, log=print, updates=None):
     """Discord'u baslatir. (surec, exe yolu) ya da basarisizsa None doner.
 
     --proxy-server yalnizca Chromium tarafini yonlendirir. Guncelleyici ayri
     bir kod yolu; onu hosts + saydam dinleyici yakalar. Ikisi birlikte gerekli:
       - bayrak olmadan  : *.discord.media gibi onceden bilinemeyen adlar kacar
       - hosts olmadan   : uygulama "Update failed" ekranindan oteye gecemez
+    updates verilirse guncelleyici o adresteki kopruyu kullanir (bridge.py).
     """
     found = find_discord()
     if flavor:
@@ -153,6 +232,7 @@ def launch(port, flavor=None, log=print):
             return None
 
     restore_host_update(log)
+    redirect_updates(name, updates)
 
     # Not: --proxy-bypass-list=<-loopback> kullanmiyoruz. Chromium loopback'i
     # zaten ortuk olarak baypas eder; o bayrak bunu TERSINE cevirip 127.0.0.1

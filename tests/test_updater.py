@@ -76,13 +76,11 @@ class UpdaterCase(unittest.TestCase):
             self.publish(tag)
             self.assertEqual(updater.check("1.9.0") is not None, newer, tag)
 
-    def test_release_without_a_trusted_exe_only_opens_the_page(self):
+    def test_release_without_a_trusted_exe_is_not_announced(self):
         for change in ({"name": "discordpass.zip"}, {"digest": "md5:00"},
                        {"url": "https://example.com/discordpass.exe"}):
             self.publish(**change)
-            found = updater.check("1.0")
-            self.assertEqual(found.version, "2.0.0")
-            self.assertFalse(updater.can_install(found), change)
+            self.assertIsNone(updater.check("1.0"), change)
 
     def test_no_release_is_an_error_not_an_update(self):
         with self.assertRaises(urllib.error.HTTPError):

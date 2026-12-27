@@ -19,7 +19,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {ad: bilgi, hiz: 0, dondur: "", betik: bilgi.py}
+          - {ad: eski-hal, surum: "1.0.9270", sertifika: 1, kopru: 0, sure: 0}
+          - {ad: yalniz-sure, surum: "1.0.9270", sertifika: 1, kopru: 0, sure: 1}
+          - {ad: kopru, surum: "1.0.9270", sertifika: 1, kopru: 1, sure: 1}
+          - {ad: engelsiz-son-surum, surum: "1.0.9275", sertifika: 0, kopru: 1, sure: 1}
     name: ${{ matrix.ad }}
     steps:
       - uses: actions/checkout@v7
@@ -28,7 +31,7 @@ jobs:
           python-version: "3.13"
       - name: Discord'u kur
         env:
-          SURUM: "1.0.9275"
+          SURUM: ${{ matrix.surum }}
         run: |
           $url = if ($env:SURUM -eq "son") { "https://discord.com/api/download?platform=win" } else { "https://stable.dl2.discordapp.net/distro/app/stable/win/x64/$env:SURUM/DiscordSetup.exe" }
           curl.exe -sSL -f -o DiscordSetup.exe -w "%{http_code} %{size_download} %{url_effective}`n" $url
@@ -39,11 +42,12 @@ jobs:
           taskkill /F /T /IM Discord.exe; taskkill /F /T /IM Update.exe; exit 0
       - name: Programla ac
         env:
-          HIZ: ${{ matrix.hiz }}
-          DONDUR: ${{ matrix.dondur }}
+          SERTIFIKA: ${{ matrix.sertifika }}
+          KOPRU: ${{ matrix.kopru }}
+          SURE: ${{ matrix.sure }}
         run: |
           pip install -q pillow
-          python tests/gercek/${{ matrix.betik }}
+          python tests/gercek/discord_ac.py
       - name: Ekran ve surumler
         if: always()
         run: |

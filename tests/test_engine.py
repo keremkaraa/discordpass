@@ -4,6 +4,7 @@ Aradaki denetim cihazini FakeDiscord taklit eder: gelen baytlara tipki bir DPI
 gibi bakar, "discord" adini tek parca gorurse baglantiyi RST ile keser.
 """
 
+import json
 import os
 import socket
 import ssl
@@ -125,7 +126,29 @@ class SocksTests(EngineCase):
         s.sendall(hello)
         self.assertEqual(s.recv(7)[5:], b"ok")
         self.assertEqual(discord.received, [handshake_bytes(hello)])
+
+    def test_connected_only_after_the_client_accepts_the_reply(self):
+        def after(conn):
+            conn.recv(10)
+            conn.sendall(b"tamam")
+        s = self.socks(self.discord(after=after).port)
+        s.sendall(client_hello())
+        s.recv(7)
+        self.assertEqual(self.proxy.stats.snapshot()["reached"], {})
+        s.sendall(b"\x14\x03\x03")
+        self.assertEqual(s.recv(5), b"tamam")
         self.assertEqual(self.proxy.stats.snapshot()["reached"], {HOST: 1})
+
+    def test_client_giving_up_does_not_blame_the_strategy(self):
+        s = self.socks(self.discord(after=lambda conn: conn.recv(10)).port)
+        s.sendall(client_hello())
+        s.recv(7)
+        s.close()
+        deadline = time.time() + 5
+        while self.proxy.stats.snapshot()["active"] and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(self.proxy.stats.snapshot()["failed"], 0)
+        self.assertEqual(self.proxy.dialer._learned, {})
 
     def test_hello_arriving_in_pieces(self):
         """1,8 KB'lik post-quantum ClientHello iki recv()'e yayilabilir."""
@@ -353,6 +376,43 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(fh.read().split(), ["{", '"x":', "1", "}"])
 
 
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_update_redirect_round_trip(self):
+        mine = "http://127.0.0.1:5000/discordpass/"
+        path = self.add("discordptb", "settings.json", text='{"x": "ş", "y": {"z": 1}}')
+        launcher.redirect_updates("DiscordPTB", mine)
+        self.assertEqual(self.read(path)["NEW_UPDATE_ENDPOINT"], mine)
+        launcher.redirect_updates("DiscordPTB", None)       # kopru kurulamadi
+        self.assertEqual(sorted(self.read(path)),
+                         ["DESKTOP_TTI_UPDATE_CHECK_DEADLINE_MS", "x", "y"])
+        launcher.restore_updates()
+        self.assertEqual(self.read(path), {"x": "ş", "y": {"z": 1}})
+
+    def test_users_own_update_settings_survive(self):
+        own = {"NEW_UPDATE_ENDPOINT": "https://ornek.example/",
+               "DESKTOP_TTI_UPDATE_CHECK_DEADLINE_MS": 5}
+        path = self.add("discord", "settings.json", text=json.dumps(own))
+        launcher.redirect_updates("Discord", "http://127.0.0.1:5000/discordpass/")
+        launcher.restore_updates()
+        self.assertEqual(self.read(path), own)
+        broken = self.add("discord", "settings.json", text='{"yarim": ')
+        launcher.redirect_updates("Discord", "http://127.0.0.1:5000/discordpass/")
+        with open(broken) as fh:
+            self.assertEqual(fh.read(), '{"yarim": ')
+
+    def test_updater_log_hides_the_user_name(self):
+        self.add("discord", "logs", "Discord_updater_rCURRENT.log", text=(
+            '[t] INFO [db]: Opening\n'
+            '[t] ERROR [updater_client]: Failed at "C:\\\\Users\\\\Ayse Y\\\\AppData"\n'))
+        lines = launcher.updater_log()
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("Ayse", lines[0])
+        self.assertIn("AppData", lines[0])
+
+
 class SessionTests(EngineCase):
     """Windows'a ozgu iki uc (bekci ve surec acma) taklit; gerisi gercek."""
 
@@ -386,6 +446,16 @@ class SessionTests(EngineCase):
         self.assertEqual(self.launch.call_args.args[0], s.port)
         s.stop()
         self.guard.stop.assert_called_once_with()
+
+    def test_updates_go_through_the_bridge_when_it_works(self):
+        with mock.patch.object(session.UpdateBridge, "check"):
+            s = self.start()
+        self.assertRegex(self.launch.call_args.kwargs["updates"],
+                         r"^http://127\.0\.0\.1:\d+/discordpass/$")
+        s.stop()
+        with mock.patch.object(session.UpdateBridge, "check", side_effect=OSError("yok")):
+            self.start()
+        self.assertIsNone(self.launch.call_args.kwargs["updates"])
 
     def test_refused_consent_leaves_nothing_behind(self):
         from discordpass.guard import GuardError

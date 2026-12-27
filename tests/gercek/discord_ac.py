@@ -15,7 +15,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from PIL import ImageGrab                        # noqa: E402
 
-from discordpass import relay, session, tlsutil  # noqa: E402
+from discordpass import launcher, relay, session  # noqa: E402
 from discordpass.config import Config           # noqa: E402
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -23,16 +23,31 @@ START = time.monotonic()
 LOGS = os.path.join(os.environ["APPDATA"], "discord", "logs")
 
 
-def say(*parts):
-    print("%6.1f" % (time.monotonic() - START), *parts, flush=True)
+def say(*parts, **kw):
+    print("%6.1f" % (time.monotonic() - START), *parts, flush=True, **kw)
 
 
-# HIZ: toplam indirme siniri (bayt/sn). DONDUR: "ad:bayt" - o ada giden tunel
-# bu kadar bayttan sonra sessizce donar (denetim cihazinin yaptigi gibi).
+# Ortam: HIZ        toplam indirme siniri (bayt/sn)
+#        SERTIFIKA  1 ise yanitinda acik "discord" adi gecen baglanti donar
+#        KOPRU      0 ise guncelleme koprusu, SURE 0 ise emniyet suresi kapali
 RATE = int(os.environ.get("HIZ") or 0)
-FREEZE, _, FREEZE_AT = (os.environ.get("DONDUR") or "").partition(":")
+CENSOR = os.environ.get("SERTIFIKA") == "1"
+if os.environ.get("KOPRU") == "0":
+    def refuse(self, timeout=0):
+        raise OSError("deneme icin kapali")
+    session.UpdateBridge.check = refuse
+if os.environ.get("SURE") == "0":
+    real_edit = launcher._edit_settings
+
+    def edit(path, change):
+        def without(data):
+            change(data)
+            data.pop(launcher.DEADLINE, None)
+        return real_edit(path, without)
+    launcher._edit_settings = edit
 gate = threading.Lock()
 names = {}          # sunucu soketi -> alan adi
+frozen = set()
 
 
 def hello_info(data):
@@ -61,9 +76,14 @@ real_open = relay.Dialer.open
 
 def dialer_open(self, host, port, first):
     say("   hello", host, hello_info(first) if port == 443 else "http")
-    s, reply = real_open(self, host, port, first)
+    s, reply, strategy = real_open(self, host, port, first)
     names[s.fileno()] = host
-    return s, reply
+    frozen.discard(s.fileno())
+    if CENSOR and b"discord" in reply:
+        reply = reply[:reply.index(b"discord")]
+        frozen.add(s.fileno())
+        say("   donduruldu (sertifika acik gitti)", host)
+    return s, reply, strategy
 
 
 relay.Dialer.open = dialer_open
@@ -85,7 +105,7 @@ def shot(label):
 real_pump = relay.pump
 
 
-def pump(a, b):
+def pump(a, b, ready=None):
     began = time.monotonic()
     counts = [0, 0]
     host = names.get(b.fileno(), "?")
@@ -100,9 +120,12 @@ def pump(a, b):
                 if RATE:
                     with gate:
                         time.sleep(len(data) / RATE)
-                if FREEZE and host == FREEZE and counts[1] + len(data) > int(FREEZE_AT):
-                    say("   donduruldu", host, counts[1])
-                    time.sleep(3600)
+                if CENSOR and (self.sock.fileno() in frozen or b"discord" in data):
+                    if self.sock.fileno() not in frozen:
+                        say("   donduruldu (sertifika acik gitti)", host)
+                    while True:
+                        time.sleep(1)
+                        self.sock.getpeername()
             counts[self.slot] += len(data)
             return data
 
@@ -112,8 +135,9 @@ def pump(a, b):
         peer = b.getpeername()[0]
     except OSError:
         peer = "?"
-    real_pump(Counting(a, 0), Counting(b, 1))
+    result = real_pump(Counting(a, 0), Counting(b, 1), ready)
     say("   tunel bitti %s %s: giden %d, gelen %d, %.1f sn" % (host, peer, *counts, time.monotonic() - began))
+    return result
 
 
 relay.pump = pump
@@ -136,12 +160,12 @@ s.start()
 urls = ("https://updates.discord.com/distributions/app/manifests/latest?channel=stable&platform=win&arch=x64",
         "https://stable.dl2.discordapp.net/")
 threads = [threading.Thread(target=curl, args=(t, u)) for u in urls for t in ("1.2", "1.3")]
-if not RATE and not FREEZE:
+if not RATE and not CENSOR:
     [t.start() for t in threads]
 seen = 0
 next_shot = 4
 began = time.monotonic()
-end = time.monotonic() + 75
+end = time.monotonic() + (45 if CENSOR else 60)
 while time.monotonic() < end:
     time.sleep(1)
     if time.monotonic() - began > next_shot:
@@ -160,8 +184,21 @@ for path in glob.glob(os.path.join(LOGS, "*")):
     if "updater" not in path.lower():
         with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                if re.search("splash|update", line, re.I):
+                if re.search("splash|update", line, re.I) and '"progress":0.' not in line:
                     say("  KAYIT", line.strip()[:260])
 say("ulasilan", s.stats.snapshot())
+settings = os.path.join(os.environ["APPDATA"], "discord", "settings.json")
+say("ayar (acikken)", open(settings, encoding="utf-8").read())
+exe = os.path.join(os.environ["LOCALAPPDATA"], "Discord", "Discord.exe")
+if CENSOR and os.path.isfile(exe):
+    say("KISAYOL: kullanici Discord'u kapatip kisayoldan aciyor")
+    launcher.close_discord("Discord")
+    launcher._spawn([exe])
+    for i in (12, 24):
+        time.sleep(12)
+        shot("k%d" % i)
 s.stop()
+time.sleep(1)
+say("ayar (kesince)", open(settings, encoding="utf-8").read())
+say("gunluk", *launcher.updater_log(), sep="\n       ")
 os._exit(0)

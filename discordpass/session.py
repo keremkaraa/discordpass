@@ -3,7 +3,8 @@
 Arayuz ve komut satiri ayni oturumu kullanir; hangi adimin hangi sirayla
 yapilacagi yalnizca burada tanimlidir.
 
-    masaustu : SOCKS5 + saydam 443/80 + hosts bekcisi + Discord uygulamasi
+    masaustu : SOCKS5 + saydam 443/80 + guncelleme koprusu + hosts bekcisi
+               + Discord uygulamasi
     tarayici : SOCKS5 + ayri profille acilan tarayici
 """
 
@@ -16,6 +17,7 @@ import time
 from collections import deque
 
 from . import launcher
+from .bridge import UpdateBridge
 from .doh import DohResolver
 from .guard import GuardError, HostsGuard
 from .proxy import ProxyServer
@@ -60,6 +62,7 @@ class Session:
         self.pings = deque(maxlen=PING_KEEP)    # ms; None = yanit gelmedi
         self._listeners = []
         self._guard = None
+        self._bridge = None
         self._stopped = threading.Event()
         self._client = None         # (surec, exe yolu)
 
@@ -99,6 +102,7 @@ class Session:
             listener.start()
         if self.mode == DESKTOP:
             self._pin_hosts()
+            self._bridge_updates()
 
         if not self.open_client():
             raise SessionError("Discord açılamadı. Ayrıntılar kayıtlarda.")
@@ -137,10 +141,30 @@ class Session:
         else:
             self.log("Discord adresleri bu bilgisayara yönlendirildi")
 
+    def _bridge_updates(self):
+        """Guncelleyicinin TLS 1.2 istegini TLS 1.3 ile tasiyacak kopru.
+
+        Kurulamazsa oturum yine acilir: guncelleyici kendi yolundan dener ve
+        launcher'in koydugu sure sayesinde Discord en gec yarim dakikada acilir.
+        """
+        bridge = UpdateBridge(self._listeners[1].address, log=self.engine_log)
+        bridge.start()
+        try:
+            bridge.check()
+        except OSError as exc:
+            bridge.stop()
+            self.log("Güncelleme köprüsü kurulamadı (%s). Discord kendi "
+                     "yolundan deneyecek" % exc)
+            return
+        self._bridge = bridge
+        self.log("Güncelleme köprüsü hazır")
+
     def open_client(self):
         """Discord'u (ya da tarayiciyi) acar; aciksa yeniden baslatir."""
         if self.mode == DESKTOP:
-            self._client = launcher.launch(self.port, self.flavor, log=self.log)
+            self._client = launcher.launch(
+                self.port, self.flavor, log=self.log,
+                updates=self._bridge and self._bridge.endpoint)
             return self._client is not None
         return launcher.launch_browser(self.port, self.browser, self.url,
                                        log=self.log)
@@ -180,6 +204,11 @@ class Session:
         if self._guard is not None:
             self._guard.stop()
             self._guard = None
+        if self.mode == DESKTOP:
+            launcher.restore_updates()
+        if self._bridge is not None:
+            self._bridge.stop()
+            self._bridge = None
         for listener in self._listeners:
             listener.stop()
         self._listeners = []

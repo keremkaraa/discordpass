@@ -93,7 +93,11 @@ def _fetch(url):
 
 
 def check(current=__version__):
-    """Daha yeni bir yayin varsa Release, yoksa None. Ag hatasi disari cikar."""
+    """Kurulabilir yeni bir yayin varsa Release, yoksa None. Ag hatasi disari cikar.
+
+    Yayin acildiktan sonra exe birkac dakika sonra eklenir (derle.yml). O ana
+    kadar yeni surum yokmus gibi davranilir; sonraki denetimde gorulur.
+    """
     data = json.loads(b"".join(_fetch(API)))
     version = data["tag_name"].lstrip("vV")
     if _key(version) <= _key(current):
@@ -104,12 +108,12 @@ def check(current=__version__):
                 and asset["browser_download_url"].startswith(DOWNLOADS)):
             return Release(version, asset["browser_download_url"],
                            asset["size"], digest.lower())
-    return Release(version, None, 0, "")    # yayin var ama kurulabilir dosya yok
+    return None
 
 
-def can_install(release):
-    """Kaynaktan calisirken ya da exe eklenmemisse yalnizca sayfa acilabilir."""
-    return bool(release.url and getattr(sys, "frozen", False))
+def can_install():
+    """Kaynaktan calisirken degistirilecek bir exe yok, yalnizca sayfa acilabilir."""
+    return bool(getattr(sys, "frozen", False))
 
 
 # ------------------------------------------------------------ indirme, kurma

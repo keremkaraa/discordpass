@@ -336,10 +336,10 @@ class App:
         if self.update is None:
             return
         text = self.update_note or "Sürüm %s" % self.update.version
-        if not self.update_note and self.state == ON and updater.can_install(self.update):
+        if not self.update_note and self.state == ON and updater.can_install():
             text += ". Güncellerken bağlantı kısa süre kesilir."
         self.update_lbl.config(text=text)
-        self.update_btn.set("Güncelle" if updater.can_install(self.update)
+        self.update_btn.set("Güncelle" if updater.can_install()
                             else "İndirme sayfası")
         self.update_btn.enable(not self.updating and self.state != BUSY)
         self.update_card.pack(side="bottom", fill="x", padx=self.theme.px(12),
@@ -408,7 +408,7 @@ class App:
 
     def _engine_log(self, line):
         """Motorun baglanti satirlari. Ayni alan adi bir kez yazilir."""
-        m = re.match(r"\s*([~x*]) (\S+?)(?::\d+)?(?: (.*))?$", str(line))
+        m = re.match(r"\s*([~x*!=]) ([\w-]+(?:\.[\w-]+)+)(?::\d+)?(?: (.*))?$", str(line))
         if not m:
             return
         kind, host, rest = m.groups()
@@ -417,6 +417,11 @@ class App:
         self._mentioned.add((kind, host))
         if kind == "~":
             self.log("%s bağlandı" % host)
+        elif kind == "=":
+            self.log("%s: güncelleme köprüsünden geçti" % host)
+        elif kind == "!":
+            self.log("%s yanıtı yarıda kesildi, sonraki denemede başka yöntem "
+                     "kullanılacak" % host, "warn")
         elif kind == "*":
             self.log("%s için yöntem değişti: %s" % (host, rest.rsplit(" ", 1)[-1]), "warn")
         else:
@@ -424,9 +429,12 @@ class App:
 
     def copy_log(self):
         self.root.clipboard_clear()
-        self.root.clipboard_append(
-            "discordpass %s, mod: %s, yöntem: %s\n%s"
-            % (__version__, self.mode, self.cfg.strategy, self.logbox.content()))
+        text = "discordpass %s, mod: %s, yöntem: %s\n%s" % (
+            __version__, self.mode, self.cfg.strategy, self.logbox.content())
+        updates = launcher.updater_log()
+        if updates:
+            text += "\nDiscord güncelleyicisi:\n%s\n" % "\n".join(updates)
+        self.root.clipboard_append(text)
         self.copy_btn.set("Kopyalandı")
         self.root.after(1500, lambda: self.copy_btn.set("Kopyala"))
 
@@ -604,7 +612,7 @@ class App:
 
     def start_update(self):
         release = self.update
-        if not updater.can_install(release):
+        if not updater.can_install():
             webbrowser.open(updater.PAGE)
             return
         self.updating, self.update_note = True, "İndiriliyor"
@@ -708,6 +716,8 @@ def main(argv=None):
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except (AttributeError, OSError):
         pass
+    # Onceki oturum bilgisayar kapanirken yarida kaldiysa ayarlari duruyordur.
+    launcher.restore_updates()
     root = tk.Tk()
     root.withdraw()
     App(root, updated=updated, reconnect=updated and "baglan" in argv[2:])

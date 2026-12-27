@@ -19,10 +19,14 @@ from .config import STRATEGY_ORDER
 BUF = 65536
 HELLO_WAIT = 120        # istemcinin ilk paketi icin (Chromium onden baglanir)
 REPLY_WAIT = 5.0        # sunucunun ilk cevabi icin; asilirsa yontem degistirilir
+HANDSHAKE_WAIT = 8      # ilk cevaptan sonra el sikismasinin tamamlanmasi icin
 IDLE_LIMIT = 600        # IKI yon birden bu kadar sessizse baglanti birakilir
 HALF_CLOSED_LIMIT = 60  # bir taraf kapattiktan sonra digerine taninan sure
 MAX_ATTEMPTS = 4        # bir baglantida denenecek en fazla yontem
-POLL = 5                # sessizlik denetiminin araligi
+POLL = 2                # sessizlik denetiminin araligi
+
+WAITING, SETTLED, BROKEN = "bekliyor", "tamam", "kesildi"   # el sikismasi
+ALERT = bytes([tlsutil.REC_ALERT])
 
 
 class PortBusy(OSError):
@@ -181,12 +185,12 @@ class Dialer:
         return ([first] + rest)[:MAX_ATTEMPTS]
 
     def open(self, host, port, first):
-        """(soket, sunucunun_ilk_cevabi) dondurur."""
+        """(soket, sunucunun_ilk_cevabi, yontem) dondurur."""
         if port == 80 or first[:1] != b"\x16":
             s = self.connect(host, port)
             chunks = tlsutil.split_http_host(first) if port == 80 else [first]
             write_fragmented(s, chunks, self.cfg.frag_delay_ms)
-            return s, b""
+            return s, b"", None
 
         reason = None
         for strategy in self._strategies(host):
@@ -200,6 +204,8 @@ class Dialer:
                     raise ConnectionError("sunucu cevap vermeden kapatti")
                 if reply[0] == tlsutil.REC_ALERT:
                     raise ConnectionError("sunucu bolunmus istegi reddetti")
+                if reply[0] != tlsutil.REC_HANDSHAKE:
+                    raise ConnectionError("yanit Discord'dan gelmiyor")
             except OSError as exc:
                 close_quietly(s)
                 reason = exc
@@ -209,20 +215,42 @@ class Dialer:
             if strategy != self._learned.get(host, self.cfg.strategy):
                 self.log("  * %s icin yontem degisti: %s" % (host, strategy))
                 self._learned[host] = strategy
-            return s, reply
+            return s, reply, strategy
         raise reason or OSError("baglanti kurulamadi")
 
 
-def pump(a, b):
+    def distrust(self, host, strategy):
+        """Ilk cevap geldi ama gerisi gelmedi: sonraki denemede siradaki yontem.
+
+        Istemciye bayt iletildigi icin ayni baglantida yeniden deneyemeyiz.
+        Es zamanli baglantilar da ayni anda dusebilir; yalnizca ilki degistirir.
+        """
+        current = self._learned.get(host, self.cfg.strategy)
+        if strategy != current:
+            return
+        order = STRATEGY_ORDER[:MAX_ATTEMPTS]
+        at = order.index(current) + 1 if current in order else 0
+        self._learned[host] = order[at % len(order)]
+
+
+def pump(a, b, ready=None):
     """Iki soket arasinda cift yonlu bayt aktarimi.
 
     Sure siniri tek yone degil baglantinin butununa uygulanir. Buyuk bir dosya
     inerken istemci dakikalarca tek bayt gondermeyebilir; yalnizca "bu yonden
     veri gelmedi" diye kesmek uzun indirmeleri (Discord'un guncellemesi dahil)
     yarida birakir.
+
+    ready verilirse istemcinin (a) ikinci mesajinda cagrilir. Istemci o mesaji
+    ancak sunucunun yanitini eksiksiz alip dogruladiktan sonra gonderir; yani
+    baglantinin gercekten kuruldugunun kaniti odur. Denetim cihazi yaniti
+    yarida dondurursa mesaj hic gelmez ve HANDSHAKE_WAIT sonra birakilir.
+    El sikismasi sunucu tarafinda kesildiyse ya da donduysa False doner.
     """
-    seen = [time.monotonic()]
+    began = time.monotonic()
+    seen = [began]
     limit = [IDLE_LIMIT]
+    state = [WAITING if ready else SETTLED]
 
     def kill():
         for s in (a, b):
@@ -235,10 +263,23 @@ def pump(a, b):
         try:
             while True:
                 if not select.select([src], [], [], POLL)[0]:
+                    if (state[0] is WAITING
+                            and time.monotonic() - began > HANDSHAKE_WAIT):
+                        state[0] = BROKEN
+                        break
                     if time.monotonic() - seen[0] > limit[0]:
                         break
                     continue
                 data = src.recv(BUF)
+                if state[0] is WAITING:
+                    if src is b:
+                        state[0] = WAITING if data else BROKEN
+                    elif data[:1] == ALERT:     # yaniti gecersiz buldu
+                        state[0] = BROKEN
+                    else:
+                        state[0] = SETTLED      # bossa istemci vazgecti
+                        if data:
+                            ready()
                 if not data:
                     # Yalnizca bu yon bitti; karsi yonde veri surebilir.
                     limit[0] = HALF_CLOSED_LIMIT
@@ -248,7 +289,8 @@ def pump(a, b):
                 dst.sendall(data)
                 seen[0] = time.monotonic()
         except (OSError, ValueError):
-            pass
+            if src is b and state[0] is WAITING:
+                state[0] = BROKEN
         kill()
 
     for s in (a, b):
@@ -261,6 +303,7 @@ def pump(a, b):
     t.start()
     copy(a, b)
     t.join()
+    return state[0] is not BROKEN
 
 
 class Listener:
@@ -325,17 +368,24 @@ class Listener:
     def _tunnel(self, conn, host, port, first):
         """Discord trafigi: DoH + parcalama + gerekirse yontem degistirme."""
         try:
-            upstream, reply = self.dialer.open(host, port, first)
+            upstream, reply, strategy = self.dialer.open(host, port, first)
         except Exception as exc:
             self.stats.errored()
             self.log("  x %s:%d baglanamadi: %s" % (host, port, exc))
             return
         try:
-            self.stats.succeeded(host)
-            self.log("  ~ %s:%d" % (host, port))
             if reply:
                 conn.sendall(reply)
-            pump(conn, upstream)
+
+            def ready():
+                self.stats.succeeded(host)
+                self.log("  ~ %s:%d" % (host, port))
+            if strategy is None:        # TLS degil, beklenecek el sikismasi yok
+                ready()
+            if not pump(conn, upstream, ready if strategy else None):
+                self.stats.errored()
+                self.log("  ! %s:%d yaniti yarida kesildi" % (host, port))
+                self.dialer.distrust(host, strategy)
         finally:
             close_quietly(upstream)
 
