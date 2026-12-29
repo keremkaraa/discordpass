@@ -85,6 +85,8 @@ class Pacer:
             if not up:
                 # Okumayi yavaslatmak, ancak cekirdegin bizim adimiza
                 # biriktirecegi miktar sinirliysa sunucuyu da yavaslatir.
+                # Windows bunu gevsek uygular (48 KB isteyince ~300 KB), yine
+                # de yeter. Baglanmadan once konan sinir ise sonra buyumez.
                 want = int(min(WINDOW[1], max(WINDOW[0], lane.rate * self.base / 500)))
                 if not window or want > window * 1.3:
                     window = want

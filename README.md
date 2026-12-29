@@ -184,6 +184,13 @@ aracı. Onu kapatıp yeniden dene.
 Açık bir VPN ya da DNS programı adres çözümünü kendi üzerine almış. Kapatıp
 yeniden bağlan.
 
+**Oyunda arada bir ping sıçrıyor**
+Sürümün 1.3.0'dan eskiyse güncelle: Discord bir video ya da güncelleme indirirken
+hattı dolduruyor, oyun da bundan etkileniyordu. Sürerse **Kayıtlar** sayfasındaki
+"Gecikme sıçradı" satırlarına bak. O sırada Discord veri aktarmıyorsa neden
+başkadır: hattı kullanan başka bir program ya da cihaz, Wi-Fi veya Discord'daki
+ekran paylaşımı. Ses ve ekran paylaşımı bu programdan geçmez.
+
 **Discord'a hiç erişemiyorum**
 Bilgisayar bağlantı açıkken aniden kapandıysa `hosts` kayıtları kalmış olabilir.
 Programı aç; kalan kayıt varsa üstte bir uyarı çıkar, **Temizle**'ye bas. Komut
@@ -336,6 +343,22 @@ bağlantı kesilince silinir:
 
 Program çökerse bu ayarlar kalabilir; bir sonraki açılışta silinir.
 
+### Oyunun gecikmesini korumak
+
+Modem, hatta sığmayan paketleri sıraya dizer. Discord tam hızda bir dosya
+indirirken bu sıra yüzlerce milisaniyeye çıkar ve oyunun paketleri de içinde
+bekler. Discord'un indirdikleri programın içinden geçtiği için `pacer.py` büyük
+aktarımları gecikmeye göre yürütür: aktarım sürerken gecikmeyi saniyede birkaç kez
+ölçer, yükselmeye başlayınca yavaşlar, düşünce hızlanır. Mesajlar ve küçük
+istekler bekletilmez.
+
+Taklit hatlarda, 12 MB'lık bir indirme sürerken oyunun gecikmesi (boşta 21 ms):
+
+| Hat | Önce: ortanca / en kötü | Şimdi: ortanca / en kötü | İndirme hızı |
+|---|---|---|---|
+| 20 Mbit/s | 156 / 278 ms | 24 / 64 ms | 19 → 16 Mbit/s |
+| 8 Mbit/s | 319 / 421 ms | 28 / 113 ms | 8 → 6 Mbit/s |
+
 ### hosts güvenlik ağı
 
 hosts kayıtları dururken dinleyici çalışmazsa Discord'a hiç erişilemez. Bu yüzden
@@ -378,6 +401,7 @@ discordpass/
   doh.py         DNS-over-HTTPS çözücü (kendi DNS wire-format kodlayıcısı)
   tlsutil.py     ClientHello ayrıştırma + parçalama yöntemleri
   relay.py       ortak motor: sunucuya bağlanma, yöntem değiştirme, aktarım
+  pacer.py       büyük aktarımların hızını gecikmeye göre ayarlar
   proxy.py       SOCKS5 sunucusu
   sniproxy.py    443/80 saydam SNI yönlendiricisi
   bridge.py      güncelleyici için yerel TLS 1.3 köprüsü

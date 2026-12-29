@@ -81,6 +81,9 @@ CALISMAZSA
   "Discord'u yeniden baslat" dugmesine bas.
 * Discord "Checking for updates" ekraninda kaliyorsa programin 1.2.1 ya
   da daha yeni oldugundan emin ol (surum sol altta yazar).
+* Oyunda arada bir ping sicriyorsa "Kayitlar" sayfasindaki "Gecikme
+  sicradi" satirlarina bak; o an Discord'un veri aktarip aktarmadigini
+  yazar. Ekran paylasimi ve baska indirmeler de ping yapar.
 * Sorun surerse "Kayitlar" sayfasindaki "Kopyala" ile kayitlari al.
 
 
