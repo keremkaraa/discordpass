@@ -24,28 +24,36 @@ plain = server(None)
 body = get(plain, "https://updates.discord.com/distributions/app/manifests/latest?channel=stable&platform=win&arch=x64", 1 << 24)[1]
 url = json.loads(body.split(b"\r\n\r\n", 1)[1])["full"]["url"]
 print("dosya", url.split("/")[2], "bosta", ["%.0f" % probe() for _ in range(5)], flush=True)
-def run(label, prx):
-    c, t = time.process_time(), time.monotonic(); n, _ = get(prx, url, 60_000_000); d = time.monotonic() - t
-    print("%-14s %.0f MB, %.0f Mbit/s, islemci %%%.0f" % (label, n / 1e6, n * 8 / d / 1e6, 100 * (time.process_time() - c) / d), flush=True)
-run("ayarsiz", plain)
-p = pacer.Pacer(probe); [p.idle_sample(probe()) for _ in range(10)]; prx = server(p)
-run("ayarli 1", prx); print("  hiz siniri %.0f Mbit/s" % (p.down.rate * 8 / 1e6)); time.sleep(1); run("ayarli 2", prx); print("  hiz siniri %.0f Mbit/s" % (p.down.rate * 8 / 1e6))
-# okumayi birakinca cekirdek ne kadar biriktiriyor?
-u = urllib.parse.urlsplit(url)
-for size in (None, 49152, 262144):
-    raw = socket.create_connection((res.resolve(u.hostname)[0], 443)); t = ssl.create_default_context().wrap_socket(raw, server_hostname=u.hostname)
-    t.sendall(("GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\n\r\n" % (u.path, u.hostname)).encode())
+import threading
+def trial(label, before=None, at64=None, later=None):
+    """Programdaki sira: 64 KB serbest, sonra saniyede 1 MB okunur."""
+    u = urllib.parse.urlsplit(url); raw = socket.socket()
+    if before: raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, before)
+    raw.connect((res.resolve(u.hostname)[0], 443))
+    t = ssl.create_default_context().wrap_socket(raw, server_hostname=u.hostname)
+    t.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\n\r\n" % (u.path, u.hostname)).encode())
     n = 0
-    while n < 3_000_000: n += len(t.recv(16384))
-    if size: t.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, size)
-    for _ in range(40): t.recv(16384)       # eski birikmis bosalsin
-    n = 0
-    end = time.monotonic() + 1.0
-    while time.monotonic() < end: n += len(t.recv(16384)); time.sleep(0.02)
-    time.sleep(1.5)
+    while n < 65536: n += len(t.recv(16384))
+    if at64: t.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, at64)
+    def pace(sec):
+        start, m = time.monotonic(), 0
+        while time.monotonic() - start < sec:
+            m += len(t.recv(16384)); time.sleep(max(0, start + m / 1e6 - time.monotonic()))
+    pace(3)
+    if later:
+        t.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, later); start = time.monotonic(); m = 0
+        while m < 20_000_000: m += len(t.recv(65536))
+        out.append("%-34s sonra buyuyunce %.0f Mbit/s" % (label, m * 8 / (time.monotonic() - start) / 1e6)); return
+    time.sleep(1)
     fd = socket.socket(fileno=t.detach()); fd.setblocking(False); left = 0
     try:
         while d := fd.recv(65536): left += len(d)
     except BlockingIOError: pass
-    print("SO_RCVBUF %-7s biriken %d KB" % (size, left // 1024), flush=True); fd.close()
+    out.append("%-34s biriken %d KB" % (label, left // 1024)); fd.close()
+out = []
+jobs = [("sinirsiz",), ("64 KB'tan sonra 48 KB", None, 49152), ("baglanmadan once 48 KB", 49152), ("baglanmadan once 256 KB", 262144),
+        ("once 1 MB, 64 KB'tan sonra 48 KB", 1 << 20, 49152), ("once 256 KB, sonra 48 KB", 262144, 49152),
+        ("once 48 KB, sonra 1 MB", 49152, None, 1 << 20), ("once 1 MB, 48 KB, sonra 1 MB", 1 << 20, 49152, 1 << 20), ("64 KB'tan sonra 48 KB, sonra 1 MB", None, 49152, 1 << 20)]
+ts = [threading.Thread(target=trial, args=j) for j in jobs]
+[t.start() for t in ts]; [t.join(40) for t in ts]; print("\n".join(sorted(out)), flush=True)
 os._exit(0)
