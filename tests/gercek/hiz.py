@@ -22,7 +22,7 @@ def server(p):
     s = ProxyServer(cfg, log=lambda m: None, resolver=res, pacer=p); s.bind(tries=5); s.start(); return s
 plain = server(None)
 body = get(plain, "https://updates.discord.com/distributions/app/manifests/latest?channel=stable&platform=win&arch=x64", 1 << 24)[1]
-url = json.loads(body[body.index(b"{"):body.rindex(b"}") + 1])["full"]["url"]
+url = json.loads(body.split(b"\r\n\r\n", 1)[1])["full"]["url"]
 print("dosya", url.split("/")[2], "bosta", ["%.0f" % probe() for _ in range(5)], flush=True)
 def run(label, prx):
     c, t = time.process_time(), time.monotonic(); n, _ = get(prx, url, 60_000_000); d = time.monotonic() - t
