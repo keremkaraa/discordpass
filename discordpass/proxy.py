@@ -27,11 +27,11 @@ REP_CMD_NOT_SUPPORTED = 7
 
 
 class ProxyServer(Listener):
-    def __init__(self, cfg, log=print, resolver=None, stats=None):
+    def __init__(self, cfg, log=print, resolver=None, stats=None, pacer=None):
         if resolver is None:
             resolver = DohResolver(
                 cfg.doh_servers, log=(log if cfg.verbose else (lambda *a: None)))
-        super().__init__(cfg, resolver, stats=stats, log=log)
+        super().__init__(cfg, resolver, stats=stats, log=log, pacer=pacer)
 
     def bind(self, tries=1):
         """Dinleme portunu acar.
@@ -107,7 +107,7 @@ class ProxyServer(Listener):
             self.stats.succeeded(host, tunneled=False)
             if self.cfg.verbose:
                 self.log("  . %s:%d" % (host, port))
-            pump(conn, upstream)
+            pump(conn, upstream, pacer=self.pacer)
         finally:
             close_quietly(upstream)
 

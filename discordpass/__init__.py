@@ -1,3 +1,3 @@
 """discordpass - Discord icin yerel, hedefli DPI atlatma proxy'si."""
 
-__version__ = "1.2.2"
+__version__ = "1.3.0"

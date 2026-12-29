@@ -369,7 +369,8 @@ class App:
         self._dot = self.theme.dot(8, color, SIDE)
         self.side_dot.config(image=self._dot)
         if self.page == "home" and self.root.state() != "iconic":
-            if self.state != IDLE:
+            # Baska bir pencere (oyun) ondeyken animasyon dursun.
+            if self.state == BUSY or self.state == ON and self.root.tk.call("focus"):
                 self.route.draw(tick)
             if self.state == ON and tick % 6 == 0:
                 self._live()

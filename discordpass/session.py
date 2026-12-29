@@ -20,6 +20,7 @@ from . import launcher
 from .bridge import UpdateBridge
 from .doh import DohResolver
 from .guard import GuardError, HostsGuard
+from .pacer import Pacer
 from .proxy import ProxyServer
 from .relay import PortBusy, Stats
 from .sniproxy import SniProxy
@@ -30,6 +31,7 @@ BROWSER = "tarayici"
 PING_HOST = "gateway.discord.gg"    # mesajlasmanin gectigi sunucu
 PING_EVERY = 2                      # saniye
 PING_KEEP = 60                      # son iki dakika
+SPIKE_GAP = 10                      # sicrama kayitlari arasinda en az (saniye)
 
 
 def ping(address, port=443, timeout=2.0):
@@ -59,6 +61,7 @@ class Session:
         self.url = url or "https://discord.com/app"
         self.stats = Stats()
         self.port = None
+        self.pacer = None
         self.pings = deque(maxlen=PING_KEEP)    # ms; None = yanit gelmedi
         self._listeners = []
         self._guard = None
@@ -90,8 +93,15 @@ class Session:
             self.cfg.doh_servers,
             log=self.engine_log if self.cfg.verbose else (lambda *a: None))
 
+        def probe():
+            try:
+                return ping(resolver.resolve(PING_HOST)[0])
+            except Exception:           # DoH yanit vermedi: o da bir kayip
+                return None
+        self.pacer = Pacer(probe)
+
         proxy = ProxyServer(self.cfg, log=self.engine_log, resolver=resolver,
-                            stats=self.stats)
+                            stats=self.stats, pacer=self.pacer)
         proxy.bind(tries=10)
         self._listeners.append(proxy)
         self.port = proxy.address[1]
@@ -104,14 +114,16 @@ class Session:
             self._pin_hosts()
             self._bridge_updates()
 
+        # Discord acilir acilmaz indirmeye baslayabilir; hattin bosken nasil
+        # oldugu ondan once bilinsin.
+        threading.Thread(target=self._measure, args=(probe,), daemon=True).start()
         if not self.open_client():
             raise SessionError("Discord açılamadı. Ayrıntılar kayıtlarda.")
-        threading.Thread(target=self._measure, args=(resolver,), daemon=True).start()
         if self.mode == DESKTOP:
             threading.Thread(target=self._watch_update, daemon=True).start()
 
     def _redirect_system(self, resolver):
-        kw = dict(stats=self.stats, log=self.engine_log)
+        kw = dict(stats=self.stats, log=self.engine_log, pacer=self.pacer)
         try:
             tls = SniProxy.bind_any(self.cfg, resolver, port=443, **kw)
         except PortBusy as exc:
@@ -169,16 +181,30 @@ class Session:
         return launcher.launch_browser(self.port, self.browser, self.url,
                                        log=self.log)
 
-    def _measure(self, resolver):
+    def _measure(self, probe):
         """Discord sunucusuna olan gecikmeyi duzenli araliklarla olcer."""
+        before, moved, noted = time.monotonic(), 0, 0.0
         while not self._stopped.is_set():
             started = time.monotonic()
-            try:
-                value = ping(resolver.resolve(PING_HOST)[0])
-            except Exception:           # DoH yanit vermedi: o da bir kayip
-                value = None
+            value = probe()
             self.pings.append(value)
-            self._stopped.wait(max(0.2, PING_EVERY - (time.monotonic() - started)))
+            self.pacer.idle_sample(value)
+            now, total = time.monotonic(), sum(self.pacer.total)
+            if now - noted > SPIKE_GAP and self._note_spike(
+                    value, (total - moved) * 8 / (now - before) / 1e6):
+                noted = now
+            before, moved = now, total
+            self._stopped.wait(max(0.2, PING_EVERY - (now - started)))
+
+    def _note_spike(self, value, speed):
+        """Gecikme sicradiysa, nedeni ayirt edilebilsin diye kayda gecirir."""
+        base = self.pacer.base
+        if value is None or base is None or value < base + max(40, base):
+            return False
+        self.log("Gecikme sıçradı: %d yerine %d ms. O sırada Discord %s"
+                 % (base, value, ("%.1f Mbit/s veri aktarıyordu" % speed).replace(".", ",")
+                    if speed >= 0.3 else "neredeyse hiç veri aktarmıyordu"))
+        return True
 
     def _watch_update(self):
         """Discord guncellenip kendini yeniden baslatirsa haber verir.

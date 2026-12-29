@@ -1,0 +1,16 @@
+name: deneme
+on:
+  push:
+    paths: [tests/gercek/hiz.py]
+permissions:
+  contents: read
+jobs:
+  hiz:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python tests/gercek/hiz.py

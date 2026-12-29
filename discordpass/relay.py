@@ -17,6 +17,7 @@ from . import tlsutil
 from .config import STRATEGY_ORDER
 
 BUF = 65536
+CHUNK = 16384           # hizi ayarlanan aktarimda bir seferde okunan
 HELLO_WAIT = 120        # istemcinin ilk paketi icin (Chromium onden baglanir)
 REPLY_WAIT = 5.0        # sunucunun ilk cevabi icin; asilirsa yontem degistirilir
 HANDSHAKE_WAIT = 8      # ilk cevaptan sonra el sikismasinin tamamlanmasi icin
@@ -233,7 +234,7 @@ class Dialer:
         self._learned[host] = order[at % len(order)]
 
 
-def pump(a, b, ready=None):
+def pump(a, b, ready=None, pacer=None):
     """Iki soket arasinda cift yonlu bayt aktarimi.
 
     Sure siniri tek yone degil baglantinin butununa uygulanir. Buyuk bir dosya
@@ -246,6 +247,8 @@ def pump(a, b, ready=None):
     baglantinin gercekten kuruldugunun kaniti odur. Denetim cihazi yaniti
     yarida dondurursa mesaj hic gelmez ve HANDSHAKE_WAIT sonra birakilir.
     El sikismasi sunucu tarafinda kesildiyse ya da donduysa False doner.
+
+    pacer verilirse buyuk aktarimlarin hizini o belirler (pacer.py).
     """
     began = time.monotonic()
     seen = [began]
@@ -262,6 +265,7 @@ def pump(a, b, ready=None):
                 pass
 
     def copy(src, dst):
+        passed = pacer.flow(b, up=src is a) if pacer else None
         try:
             while True:
                 if not select.select([src], [], [], POLL)[0]:
@@ -274,7 +278,7 @@ def pump(a, b, ready=None):
                     if time.monotonic() - seen[0] > limit[0]:
                         break
                     continue
-                data = src.recv(BUF)
+                data = src.recv(CHUNK if passed else BUF)
                 if state[0] is WAITING:
                     if src is b:
                         state[0] = WAITING if data else BROKEN
@@ -291,6 +295,8 @@ def pump(a, b, ready=None):
                     return
                 seen[0] = time.monotonic()
                 dst.sendall(data)
+                if passed:
+                    passed(len(data))
                 seen[0] = time.monotonic()
         except (OSError, ValueError):
             if src is b and state[0] is WAITING:
@@ -313,10 +319,11 @@ def pump(a, b, ready=None):
 class Listener:
     """Baglanti kabul eden sunucularin ortak iskeleti."""
 
-    def __init__(self, cfg, resolver, stats=None, log=print):
+    def __init__(self, cfg, resolver, stats=None, log=print, pacer=None):
         self.cfg = cfg
         self.log = log
         self.stats = stats or Stats()
+        self.pacer = pacer
         self.dialer = Dialer(cfg, resolver, log=log)
         self.address = None         # bind() sonrasi (ip, port)
         self._sock = None
@@ -386,7 +393,8 @@ class Listener:
                 self.log("  ~ %s:%d" % (host, port))
             if strategy is None:        # TLS degil, beklenecek el sikismasi yok
                 ready()
-            if not pump(conn, upstream, ready if strategy else None):
+            if not pump(conn, upstream, ready if strategy else None,
+                        self.pacer):
                 self.stats.errored()
                 self.log("  ! %s:%d yaniti yarida kesildi" % (host, port))
                 self.dialer.distrust(host, strategy)

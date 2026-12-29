@@ -26,8 +26,8 @@ class SniProxy(Listener):
     """Tek bir port (443 ya da 80) icin saydam yonlendirici."""
 
     def __init__(self, cfg, resolver, port=443, host="127.0.0.1",
-                 stats=None, log=print):
-        super().__init__(cfg, resolver, stats=stats, log=log)
+                 stats=None, log=print, pacer=None):
+        super().__init__(cfg, resolver, stats=stats, log=log, pacer=pacer)
         self.host = host
         self.port = port
 
