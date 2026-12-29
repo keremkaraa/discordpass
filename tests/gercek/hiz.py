@@ -12,7 +12,7 @@ def get(proxy, url, limit, first=None):
     s = socket.create_connection(proxy.address); s.sendall(b"\5\1\0"); s.recv(2)
     s.sendall(b"\5\1\0\3" + bytes([len(h)]) + h + struct.pack(">H", 443)); s.recv(10)
     t = ssl.create_default_context().wrap_socket(s, server_hostname=u.hostname)
-    t.sendall(("GET %s?%s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n" % (u.path, u.query, u.hostname)).encode())
+    t.sendall(("GET %s?%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n" % (u.path, u.query, u.hostname)).encode())
     got = bytearray(); n = 0
     while n < limit and (d := t.recv(65536)):
         n += len(d)
@@ -34,7 +34,7 @@ run("ayarli 1", prx); print("  hiz siniri %.0f Mbit/s" % (p.down.rate * 8 / 1e6)
 u = urllib.parse.urlsplit(url)
 for size in (None, 49152, 262144):
     raw = socket.create_connection((res.resolve(u.hostname)[0], 443)); t = ssl.create_default_context().wrap_socket(raw, server_hostname=u.hostname)
-    t.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\n\r\n" % (u.path, u.hostname)).encode())
+    t.sendall(("GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: Mozilla/5.0\r\n\r\n" % (u.path, u.hostname)).encode())
     n = 0
     while n < 3_000_000: n += len(t.recv(16384))
     if size: t.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, size)
